@@ -1,0 +1,26 @@
+name: go
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: gofmt
+        run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+      - run: go vet ./...
+      - run: go run honnef.co/go/tools/cmd/staticcheck@2026.2.2 ./...
+      - run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+      - name: go mod tidy
+        run: go mod tidy && git diff --exit-code go.mod go.sum
+      # Fork tests skip without ARB_RPC_URL; run them locally (make test-fork).
+      - run: go test -race -count=1 ./...
