@@ -191,6 +191,36 @@ func TestFollowerBootstrapLookbackAndErrors(t *testing.T) {
 	}
 }
 
+// Only the batch that reaches the safe block is synced; an idle poll sends
+// an empty synced batch for the cursor block.
+func TestFollowerSyncedAndIdle(t *testing.T) {
+	f := &fakeNode{head: 30}
+	c, p := fakeClient(t, f, func(p *profile.Profile) {
+		p.Follower.PinDepth, p.Follower.MaxRangeBlocks, p.Follower.StartBlock = 5, 10, 1
+	})
+	fl := NewFollower(c, p)
+	fl.poll = time.Millisecond
+	out := make(chan Batch, 8)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { _ = fl.Run(ctx, state.Cursor{}, out) }()
+
+	for _, want := range []struct {
+		from, to uint64
+		synced   bool
+	}{{1, 10, false}, {11, 20, false}, {21, 25, true}, {26, 25, true}} {
+		b := <-out
+		require.NoError(t, b.Err)
+		require.Equal(t, want.from, b.From)
+		require.Equal(t, want.to, b.Block.Number)
+		require.Equal(t, blockHash(want.to), b.Block.Hash)
+		require.Equal(t, want.synced, b.Synced, "batch %d..%d", want.from, want.to)
+		if want.from > want.to {
+			require.Empty(t, b.Logs)
+		}
+	}
+}
+
 func TestFollowerReorgAtCursor(t *testing.T) {
 	f := &fakeNode{head: 50}
 	c, p := fakeClient(t, f, func(p *profile.Profile) { p.Follower.PinDepth = 0 })

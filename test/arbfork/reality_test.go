@@ -23,12 +23,11 @@ import (
 	"github.com/holiman/uint256"
 	"github.com/stretchr/testify/require"
 
-	"github.com/oku-trade/poppie/pkg/chains"
-	"github.com/oku-trade/poppie/pkg/corpactions"
-	"github.com/oku-trade/poppie/pkg/gates"
-	"github.com/oku-trade/poppie/pkg/issuers/reality"
-	"github.com/oku-trade/poppie/pkg/oracle"
-	"github.com/oku-trade/poppie/test/fakes"
+	"github.com/oku-trade/poppie/internal/decide"
+	"github.com/oku-trade/poppie/internal/profile"
+	"github.com/oku-trade/poppie/internal/reality"
+	"github.com/oku-trade/poppie/internal/state"
+	"github.com/oku-trade/poppie/test/arbfork/fakes"
 )
 
 // RealityForkBlock: 2026-11-05 03:35 UTC, rSOXX split pending (effective
@@ -46,31 +45,38 @@ var (
 
 // rSOXX is test-only: Arbitrum Data Streams has no SOXX feed in the
 // 2026-11-10 snapshot, so it carries placeholder feed IDs the fake serves.
-var rSOXX = chains.Asset{
-	Label: "rSOXX", Symbol: "rSOXX", Ticker: "SOXX",
+var rSOXX = profile.Asset{
+	Label: "rSOXX", Symbol: "rSOXX", Ticker: "SOXX", Issuer: profile.IssuerReality,
 	Address: common.HexToAddress("0x8E4Ad4Ee23d909AEfcC50A93fF367C36881C6fc0"),
-	Token:   common.HexToAddress("0x8E4Ad4Ee23d909AEfcC50A93fF367C36881C6fc0"),
-	ChainlinkFeeds: chains.ChainlinkSessionFeeds{
+	Feeds: profile.Feeds{
 		Reg: "0x000b" + strings.Repeat("5", 58) + "01",
 		Ext: "0x000b" + strings.Repeat("5", 58) + "02",
 		On:  "0x000b" + strings.Repeat("5", 58) + "03",
 	},
-	Multiplier:  chains.Multiplier{Type: reality.Type},
-	PriceSource: chains.PriceSourceChainlink,
 }
 
-func pickReality(symbols ...string) []chains.Asset {
-	var out []chains.Asset
-	for _, s := range symbols {
-		if s == "rSOXX" {
+// arbC is the arbitrum-c profile (assets and the Reality deployment).
+func arbC() *profile.Profile {
+	p, err := profile.Load("arbitrum-c")
+	if err != nil {
+		panic(err)
+	}
+	return p
+}
+
+func pickReality(labels ...string) []profile.Asset {
+	p := arbC()
+	var out []profile.Asset
+	for _, l := range labels {
+		if l == "rSOXX" {
 			out = append(out, rSOXX)
 			continue
 		}
-		for _, a := range reality.ArbitrumAssets {
-			if a.Symbol == s {
-				out = append(out, a)
-			}
+		a, ok := p.Asset(l)
+		if !ok {
+			panic("no asset " + l)
 		}
+		out = append(out, a)
 	}
 	return out
 }
@@ -84,24 +90,23 @@ func realityBlock() string {
 
 // newRealityHarness forks at RealityForkBlock with the keeper clock on
 // chain time (one minute after the fork block). The harness seeds the
-// registry book up to the fork block (seedRealityRegistry); this also
-// records every name as last pushed at multiplier 1 there.
-func newRealityHarness(t *testing.T, assets []chains.Asset) *harness {
+// registry book up to the fork block; this also records every name as last
+// pushed at multiplier 1 there.
+func newRealityHarness(t *testing.T, assets []profile.Asset) *harness {
 	return newHarnessWith(t, assets, harnessOpts{
 		block: realityBlock(), keepForkTime: true, afterForkTime: time.Minute,
-		before: func(h *harness) {
-			st, err := h.state.Load()
-			require.NoError(t, err)
+		before: func(h *harness, st *state.State) {
 			fb := h.forkBlock()
 			for _, a := range assets {
-				ns := st.Get(a.Symbol)
-				ns.LastMultiplier, ns.LastPushTime, ns.LastPushBlock = e18.Dec(), h.now().Add(-time.Minute), fb
+				n := st.Name(a.Label)
+				n.LastMultiplier, n.LastPushTime, n.LastPushBlock = e18.Dec(), h.now().Add(-time.Minute), fb
 			}
-			require.NoError(t, h.state.Save(st))
 		},
 	})
 }
 
+// registryFixture is Reality's real registry logs (with their block
+// timestamps, which the follower would fill in).
 func registryFixture(t *testing.T) []types.Log {
 	raw, err := os.ReadFile("../../testdata/reality/registry_logs.json")
 	require.NoError(t, err)
@@ -112,23 +117,17 @@ func registryFixture(t *testing.T) []types.Log {
 			Data        hexutil.Bytes  `json:"data"`
 			BlockNumber hexutil.Uint64 `json:"blockNumber"`
 			TxHash      common.Hash    `json:"transactionHash"`
+			LogIndex    hexutil.Uint64 `json:"logIndex"`
+			TimeStamp   hexutil.Uint64 `json:"timeStamp"`
 		} `json:"logs"`
 	}
 	require.NoError(t, json.Unmarshal(raw, &f))
 	var out []types.Log
 	for _, l := range f.Logs {
-		out = append(out, types.Log{Address: l.Address, Topics: l.Topics, Data: l.Data, BlockNumber: uint64(l.BlockNumber), TxHash: l.TxHash})
+		out = append(out, types.Log{Address: l.Address, Topics: l.Topics, Data: l.Data, BlockNumber: uint64(l.BlockNumber),
+			TxHash: l.TxHash, Index: uint(l.LogIndex), BlockTimestamp: uint64(l.TimeStamp)})
 	}
 	return out
-}
-
-// lastPrice is the oracle's stored last price (getPrice reverts
-// StalePrice after the multi-hour warps here).
-func (h *harness) lastPrice(a chains.Asset) *uint256.Int {
-	h.t.Helper()
-	st, err := oracle.NewReader(h.log, h.chain, h.eth).GetAssetStatesAt(h.ctx, []common.Address{a.Address}, nil)
-	require.NoError(h.t, err)
-	return st[a.Address].LastPrice
 }
 
 // warpTo moves chain and keeper time to t.
@@ -158,7 +157,7 @@ func (h *harness) createAction(id common.Hash, token common.Address, eff time.Ti
 	set(7, word(uint256.NewInt(uint64(eff.Unix()))))
 	set(14, word(uint256.NewInt(from)))
 	set(15, word(uint256.NewInt(to)))
-	h.sendAs(realityCreator, reality.ArbitrumDeployment.Registry, data)
+	h.sendAs(realityCreator, h.p.Reality.Registry, data)
 }
 
 // executeAction executes a registry action on the token as the admin Safe.
@@ -177,7 +176,7 @@ func (h *harness) executeAction(token common.Address, id common.Hash, from, to u
 // equity is split-adjusted.
 func TestRealitySplitRegime(t *testing.T) {
 	h := newRealityHarness(t, pickReality("rSOXX", "rAAPL"))
-	h.setCalendar([]corpactions.Event{{Ticker: "SOXX", Type: corpactions.Split, ExDate: nov5, Ratio: 3}})
+	h.calendar(state.CalendarEvent{Ticker: "SOXX", Type: state.Split, ExDate: nov5, Ratio: 3})
 	before := h.lastPrice(rSOXX)
 
 	// 03:36 UTC: the split is effective at 07:00. Before then the pair is
@@ -187,15 +186,15 @@ func TestRealitySplitRegime(t *testing.T) {
 	require.Contains(t, res.Pushed, "rSOXX", "%+v", res.Skipped)
 	require.Contains(t, res.Pushed, "rAAPL")
 	require.Equal(t, before.Dec(), h.lastPrice(rSOXX).Dec())
-	require.Empty(t, h.logs.errors())
+	require.Empty(t, h.logs.pages())
 
 	// 07:10 UTC: effective, not yet executed: held (planned).
 	h.warpTo(time.Date(2026, 11, 5, 7, 10, 0, 0, time.UTC))
 	h.refreshFeeds(fakes.StatusPremarket)
 	res = h.run()
-	require.Equal(t, gates.CodeSplitPending, h.skipCode(res, "rSOXX"), "%+v", res.Skipped)
+	require.Equal(t, reality.CodeSplitPending, skipCode(res, "rSOXX"), "%+v", res.Skipped)
 	require.Contains(t, res.Pushed, "rAAPL")
-	require.Empty(t, h.logs.errors(), "a pending split is planned")
+	require.Empty(t, h.logs.pages(), "a pending split is planned")
 
 	// 08:30 UTC: Reality executes the real registry action.
 	h.warpTo(time.Date(2026, 11, 5, 8, 30, 18, 0, time.UTC))
@@ -205,11 +204,11 @@ func TestRealitySplitRegime(t *testing.T) {
 	// 09:05 UTC pre-market, equity still pre-split: equity x 3 is a +200%
 	// candidate. Held (planned), twice, without paging.
 	h.warp(35 * time.Minute)
-	for i := 0; i < 2; i++ {
+	for range 2 {
 		h.refreshFeeds(fakes.StatusPremarket)
 		res = h.run()
-		require.Equal(t, reality.CodeSplitRegimePending, h.skipCode(res, "rSOXX"), "%+v", res.Skipped)
-		require.Empty(t, h.logs.errors())
+		require.Equal(t, reality.CodeSplitRegimePending, skipCode(res, "rSOXX"), "%+v", res.Skipped)
+		require.Empty(t, h.logs.pages())
 	}
 	require.Equal(t, before.Dec(), h.lastPrice(rSOXX).Dec())
 
@@ -219,8 +218,8 @@ func TestRealitySplitRegime(t *testing.T) {
 	res = h.run()
 	require.Contains(t, res.Pushed, "rSOXX", "%+v", res.Skipped)
 	require.Equal(t, before.Dec(), h.lastPrice(rSOXX).Dec(), "split must be a 0%% move")
-	require.Contains(t, h.logs.String(), "multiplier change accepted")
-	require.Empty(t, h.logs.errors())
+	require.Contains(t, h.logs.alerts("WARN"), decide.CodeChangeAccepted)
+	require.Empty(t, h.logs.pages())
 
 	// Steady state afterwards.
 	h.refreshFeeds(fakes.StatusPremarket)
@@ -232,15 +231,15 @@ func TestRealitySplitRegime(t *testing.T) {
 // effective time (RE-2: nothing on-chain checks it) alerts once.
 func TestRealityEarlyExecution(t *testing.T) {
 	h := newRealityHarness(t, pickReality("rSOXX"))
-	h.setCalendar([]corpactions.Event{{Ticker: "SOXX", Type: corpactions.Split, ExDate: nov5, Ratio: 3}})
+	h.calendar(state.CalendarEvent{Ticker: "SOXX", Type: state.Split, ExDate: nov5, Ratio: 3})
 	h.executeAction(rSOXX.Address, soxxSplitID, 10000, 30000)
 	h.refreshFeeds(fakes.StatusPremarket)
 	res := h.run()
-	require.Equal(t, reality.CodeSplitRegimePending, h.skipCode(res, "rSOXX"), "%+v", res.Skipped)
-	require.Contains(t, h.logs.errors(), string(reality.NoticeExecutedEarly))
+	require.Equal(t, reality.CodeSplitRegimePending, skipCode(res, "rSOXX"), "%+v", res.Skipped)
+	require.Contains(t, h.logs.pages(), string(reality.NoticeExecutedEarly))
 	res = h.run()
-	require.NotContains(t, h.logs.errors(), string(reality.NoticeExecutedEarly), "alerted once")
-	require.Equal(t, reality.CodeSplitRegimePending, h.skipCode(res, "rSOXX"))
+	require.NotContains(t, h.logs.pages(), string(reality.NoticeExecutedEarly), "alerted once")
+	require.Equal(t, reality.CodeSplitRegimePending, skipCode(res, "rSOXX"))
 }
 
 // TestRealityReverseSplit creates and executes a 1:10 reverse split on
@@ -256,7 +255,7 @@ func TestRealityReverseSplit(t *testing.T) {
 	id := common.HexToHash("0xbeef01")
 	eff := h.now().Add(30 * time.Minute)
 	h.createAction(id, a.Address, eff, 100000, 10000)
-	h.setCalendar([]corpactions.Event{{Ticker: "AAPL", Type: corpactions.ReverseSplit, ExDate: nov5, Ratio: 0.1}})
+	h.calendar(state.CalendarEvent{Ticker: "AAPL", Type: state.ReverseSplit, ExDate: nov5, Ratio: 0.1})
 	h.refreshFeeds(fakes.StatusRegular)
 	res = h.run()
 	require.Contains(t, res.Pushed, "rAAPL", "before its effective time: %+v", res.Skipped)
@@ -264,20 +263,20 @@ func TestRealityReverseSplit(t *testing.T) {
 	h.warp(31 * time.Minute)
 	h.refreshFeeds(fakes.StatusRegular)
 	res = h.run()
-	require.Equal(t, gates.CodeSplitPending, h.skipCode(res, "rAAPL"), "%+v", res.Skipped)
+	require.Equal(t, reality.CodeSplitPending, skipCode(res, "rAAPL"), "%+v", res.Skipped)
 
 	h.executeAction(a.Address, id, 100000, 10000)
 	require.Equal(t, scale(e18, 1, 10).Dec(), h.onchainMultiplier(a).Dec())
 	h.refreshFeeds(fakes.StatusRegular)
 	res = h.run()
-	require.Equal(t, reality.CodeSplitRegimePending, h.skipCode(res, "rAAPL"), "%+v", res.Skipped)
+	require.Equal(t, reality.CodeSplitRegimePending, skipCode(res, "rAAPL"), "%+v", res.Skipped)
 
 	h.prices["AAPL"] *= 10
 	h.refreshFeeds(fakes.StatusRegular)
 	res = h.run()
 	require.Contains(t, res.Pushed, "rAAPL", "%+v", res.Skipped)
 	require.Equal(t, before.Dec(), h.lastPrice(a).Dec())
-	require.Empty(t, h.logs.errors())
+	require.Empty(t, h.logs.pages())
 }
 
 // TestRealityDuplicateExecution replays rHON (RE-4): a 2->1 reverse split
@@ -287,7 +286,7 @@ func TestRealityReverseSplit(t *testing.T) {
 func TestRealityDuplicateExecution(t *testing.T) {
 	h := newRealityHarness(t, pickReality("rAAPL", "rNVDA"))
 	a := h.assets[0]
-	h.setCalendar([]corpactions.Event{{Ticker: "AAPL", Type: corpactions.ReverseSplit, ExDate: nov5, Ratio: 0.5}})
+	h.calendar(state.CalendarEvent{Ticker: "AAPL", Type: state.ReverseSplit, ExDate: nov5, Ratio: 0.5})
 	h.refreshFeeds(fakes.StatusRegular)
 	h.run()
 
@@ -306,8 +305,8 @@ func TestRealityDuplicateExecution(t *testing.T) {
 	h.prices["AAPL"] *= 2 // whatever the market does, the step is unexplained
 	h.refreshFeeds(fakes.StatusRegular)
 	res = h.run()
-	require.Equal(t, gates.CodeUnexplainedChange, h.skipCode(res, "rAAPL"), "%+v", res.Skipped)
-	require.Contains(t, h.logs.errors(), gates.CodeUnexplainedChange)
+	require.Equal(t, reality.CodeUnexplainedChange, skipCode(res, "rAAPL"), "%+v", res.Skipped)
+	require.Contains(t, h.logs.pages(), reality.CodeUnexplainedChange)
 	require.Contains(t, res.Pushed, "rNVDA")
 	require.Equal(t, accepted.Dec(), h.lastPrice(a).Dec())
 }
@@ -325,17 +324,17 @@ func TestRealityRegistryReplaced(t *testing.T) {
 	h.sendAs(realityAdminSafe, pickReality("rAAPL")[0].Address, b.Finish([]byte{0x79, 0xc3, 0x6a, 0x7f}))
 	h.refreshFeeds(fakes.StatusRegular)
 	res = h.run()
-	require.Equal(t, reality.CodeRegistryReplaced, h.skipCode(res, "rAAPL"), "%+v", res.Skipped)
+	require.Equal(t, reality.CodeRegistryReplaced, skipCode(res, "rAAPL"), "%+v", res.Skipped)
 	require.Contains(t, res.Pushed, "rNVDA")
-	require.Contains(t, h.logs.errors(), reality.CodeRegistryReplaced)
+	require.Contains(t, h.logs.pages(), reality.CodeRegistryReplaced)
 
 	// Restored by the admin: still halted until a human clears the trip.
 	b = new(ghostabi.Builder)
-	b.Address(reality.ArbitrumDeployment.Registry)
+	b.Address(h.p.Reality.Registry)
 	h.sendAs(realityAdminSafe, pickReality("rAAPL")[0].Address, b.Finish([]byte{0x79, 0xc3, 0x6a, 0x7f}))
 	h.refreshFeeds(fakes.StatusRegular)
 	res = h.run()
-	require.Equal(t, reality.CodeRegistryReplaced, h.skipCode(res, "rAAPL"))
+	require.Equal(t, reality.CodeRegistryReplaced, skipCode(res, "rAAPL"))
 }
 
 // TestRealityDividendDip: dividends never touch uiMultiplier; the ex-date
@@ -344,7 +343,7 @@ func TestRealityRegistryReplaced(t *testing.T) {
 func TestRealityDividendDip(t *testing.T) {
 	h := newRealityHarness(t, pickReality("rAAPL"))
 	a := h.assets[0]
-	h.setCalendar([]corpactions.Event{{Ticker: "AAPL", Type: corpactions.Dividend, ExDate: nov5, Amount: 0.26}})
+	h.calendar(state.CalendarEvent{Ticker: "AAPL", Type: state.Dividend, ExDate: nov5, Amount: 0.26})
 	h.refreshFeeds(fakes.StatusRegular)
 	h.run()
 	h.prices["AAPL"] -= 0.26
@@ -353,21 +352,21 @@ func TestRealityDividendDip(t *testing.T) {
 	require.Contains(t, res.Pushed, "rAAPL", "%+v", res.Skipped)
 	require.Equal(t, fakes.Price18(h.prices["AAPL"]).String(), h.lastPrice(a).Dec())
 	require.Equal(t, e18.Dec(), h.onchainMultiplier(a).Dec())
-	require.Empty(t, h.logs.errors())
+	require.Empty(t, h.logs.pages())
 
 	// A special dividend of 70 on ~270 (2,600 bps) against a 2,000 bps
 	// breaker: warned (not paged) while still pushing, then skipped by the
 	// guard preflight on the ex-date drop.
-	h.setCalendar([]corpactions.Event{{Ticker: "AAPL", Type: corpactions.Dividend, ExDate: nov5.Add(24 * time.Hour), Amount: 70}})
+	h.calendar(state.CalendarEvent{Ticker: "AAPL", Type: state.Dividend, ExDate: nov5.Add(24 * time.Hour), Amount: 70})
 	h.refreshFeeds(fakes.StatusRegular)
 	res = h.run()
 	require.Contains(t, res.Pushed, "rAAPL")
-	require.Contains(t, h.logs.String(), reality.AlertDividendOverBreak)
-	require.Empty(t, h.logs.errors())
+	require.Contains(t, h.logs.alerts("WARN"), reality.AlertDividendOverBreak)
+	require.Empty(t, h.logs.pages())
 	h.prices["AAPL"] -= 70
 	h.refreshFeeds(fakes.StatusRegular)
 	res = h.run()
-	require.Equal(t, "guard_skip", h.skipCode(res, "rAAPL"), "%+v", res.Skipped)
+	require.Equal(t, decide.CodeGuardSkip, skipCode(res, "rAAPL"), "%+v", res.Skipped)
 }
 
 // TestRealityBeaconUpgrade: the beacon owner Safe upgrades every rToken
@@ -382,19 +381,19 @@ func TestRealityBeaconUpgrade(t *testing.T) {
 	upgrade := func(impl common.Address) {
 		b := new(ghostabi.Builder)
 		b.Address(impl)
-		h.sendAs(realityBeaconOwner, reality.ArbitrumDeployment.Beacon, b.Finish(ghostabi.SIG("upgradeTo", ghostabi.ADDRESS).Fn()))
+		h.sendAs(realityBeaconOwner, h.p.Reality.Beacon, b.Finish(ghostabi.SIG("upgradeTo", ghostabi.ADDRESS).Fn()))
 	}
 	upgrade(realityMinter)
 	h.refreshFeeds(fakes.StatusRegular)
 	res = h.run()
 	for _, l := range []string{"rAAPL", "rNVDA"} {
-		require.Equal(t, reality.CodeBeaconChanged, h.skipCode(res, l), "%+v", res.Skipped)
+		require.Equal(t, reality.CodeBeaconChanged, skipCode(res, l), "%+v", res.Skipped)
 	}
-	require.Contains(t, h.logs.errors(), reality.CodeBeaconChanged)
+	require.Contains(t, h.logs.pages(), reality.CodeBeaconChanged)
 
-	upgrade(reality.ArbitrumDeployment.Implementation)
+	upgrade(h.p.Reality.Implementation)
 	h.refreshFeeds(fakes.StatusRegular)
 	res = h.run()
-	require.Equal(t, reality.CodeBeaconChanged, h.skipCode(res, "rAAPL"), "trip persists")
+	require.Equal(t, reality.CodeBeaconChanged, skipCode(res, "rAAPL"), "trip persists")
 	require.Empty(t, res.Pushed)
 }

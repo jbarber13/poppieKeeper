@@ -22,15 +22,18 @@ const FollowInterval = 2 * time.Second
 var ErrReorg = errors.New("reorg: cursor block hash changed")
 
 // Batch is one step of the follower. A log batch covers blocks From..Block
-// (inclusive); Block carries the hash the next poll checks. Reorg reports
-// that the block in Block is no longer canonical (the follower has stopped).
-// Err reports a failed poll (the follower retries).
+// (inclusive); Block carries the hash the next poll checks. Synced reports
+// that Block is the safe block: an idle poll sends an empty synced batch for
+// the cursor block (From = Block + 1). Reorg reports that the block in Block
+// is no longer canonical (the follower has stopped). Err reports a failed
+// poll (the follower retries).
 type Batch struct {
-	From  uint64
-	Block issuer.Block
-	Logs  []types.Log
-	Reorg bool
-	Err   error
+	From   uint64
+	Block  issuer.Block
+	Logs   []types.Log
+	Synced bool
+	Reorg  bool
+	Err    error
 }
 
 // Follower follows the oracle's and issuers' logs up to the safe block.
@@ -117,6 +120,7 @@ func send(ctx context.Context, out chan<- Batch, b Batch) error {
 // is not reached yet (or the range was just narrowed).
 func (f *Follower) step(ctx context.Context, cur state.Cursor) (b *Batch, more bool, err error) {
 	from := cur.Number + 1
+	var at issuer.Block
 	if cur.Hash != (common.Hash{}) {
 		blk, err := f.c.BlockAt(ctx, cur.Number)
 		if err != nil {
@@ -125,6 +129,7 @@ func (f *Follower) step(ctx context.Context, cur state.Cursor) (b *Batch, more b
 		if blk.Hash != cur.Hash {
 			return nil, false, ErrReorg
 		}
+		at = blk
 	}
 	safe, err := f.c.Safe(ctx)
 	if err != nil {
@@ -137,7 +142,10 @@ func (f *Follower) step(ctx context.Context, cur state.Cursor) (b *Batch, more b
 		}
 	}
 	if from > safe.Number {
-		return nil, false, nil
+		if at.Hash == (common.Hash{}) {
+			return nil, false, nil
+		}
+		return &Batch{From: from, Block: at, Synced: true}, false, nil
 	}
 	to := min(from+f.rng-1, safe.Number)
 	end, err := f.c.BlockAt(ctx, to)
@@ -165,7 +173,7 @@ func (f *Follower) step(ctx context.Context, cur state.Cursor) (b *Batch, more b
 	if err := f.fillTimes(ctx, kept); err != nil {
 		return nil, false, err
 	}
-	return &Batch{From: from, Block: end, Logs: kept}, to < safe.Number, nil
+	return &Batch{From: from, Block: end, Logs: kept, Synced: to == safe.Number}, to < safe.Number, nil
 }
 
 // fillTimes sets the block timestamp of logs the node returned without one

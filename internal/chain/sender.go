@@ -191,11 +191,9 @@ func (x *Sender) broadcast(ctx context.Context, call Call, nonce, gas uint64, pr
 	if h.BaseFee == nil {
 		return nil, fmt.Errorf("rpc: latest block has no base fee")
 	}
-	var tip hexutil.Big
-	if err := x.c.rpc.CallContext(ctx, &tip, "eth_maxPriorityFeePerGas"); err != nil {
-		return nil, fmt.Errorf("rpc: priority fee: %w", err)
-	}
-	feeCap, tipCap, err := Fees(h.BaseFee.ToInt(), tip.ToInt(), x.cfg.GasBufferBps, x.cfg.MaxFeePerGasWei.Int)
+	// Arbitrum orders transactions first come, first served and ignores
+	// priority fees, so the tip is always zero.
+	feeCap, tipCap, err := Fees(h.BaseFee.ToInt(), new(big.Int), x.cfg.GasBufferBps, x.cfg.MaxFeePerGasWei.Int)
 	if err != nil {
 		return nil, err
 	}

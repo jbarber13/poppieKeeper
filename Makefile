@@ -1,6 +1,10 @@
 GO ?= go
+VERSION ?= $(shell git describe --always --dirty 2>/dev/null || echo dev)
 
-.PHONY: check test test-fork
+.PHONY: build check test test-fork
+
+build:
+	CGO_ENABLED=0 $(GO) build -trimpath -ldflags "-X main.version=$(VERSION)" -o bin/poppie ./cmd/poppie
 
 # What CI runs.
 check:

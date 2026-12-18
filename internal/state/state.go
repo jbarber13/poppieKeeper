@@ -94,6 +94,9 @@ type D21 struct {
 	Frozen map[string]Frozen `json:"frozen"`
 	// Pauses: send times inside the rate-limit window.
 	Pauses []time.Time `json:"pauses,omitempty"`
+	// Since: AdminPriceForced events at or before this block predate the
+	// keeper (set once, at the first start) and are not acted on.
+	Since uint64 `json:"since,omitempty"`
 }
 
 // Frozen is one asset the keeper paused.

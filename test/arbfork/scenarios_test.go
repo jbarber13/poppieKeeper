@@ -2,22 +2,20 @@ package arbfork
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"math/big"
 	"testing"
 	"time"
 
-	"github.com/ethereum/go-ethereum"
-	"github.com/ethereum/go-ethereum/common"
-	ghostabi "github.com/gfx-labs/ghost/abi"
 	"github.com/holiman/uint256"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 
-	"github.com/oku-trade/poppie/pkg/gates"
-	"github.com/oku-trade/poppie/pkg/kmsemu"
-	"github.com/oku-trade/poppie/test/fakes"
+	"github.com/oku-trade/poppie/internal/decide"
+	"github.com/oku-trade/poppie/internal/kmsfake"
+	"github.com/oku-trade/poppie/internal/profile"
+	"github.com/oku-trade/poppie/internal/state"
+	"github.com/oku-trade/poppie/test/arbfork/fakes"
 )
 
 var e18 = uint256.NewInt(1_000_000_000_000_000_000)
@@ -35,8 +33,8 @@ func TestSecondSources(t *testing.T) {
 	h.refreshFeeds(fakes.StatusRegular)
 	h.poly.Set("AAPL", h.prices["AAPL"]*1.05, h.now())
 	res := h.run()
-	require.Equal(t, gates.CodeSecondSourceDisagree, h.skipCode(res, "rAAPL"))
-	require.Contains(t, h.logs.errors(), gates.CodeSecondSourceDisagree)
+	require.Equal(t, decide.CodeSecondSourceDisagree, skipCode(res, "rAAPL"))
+	require.Contains(t, h.logs.pages(), decide.CodeSecondSourceDisagree)
 
 	// One source stale, other agrees: pushed.
 	h.refreshFeeds(fakes.StatusRegular)
@@ -50,23 +48,21 @@ func TestSecondSources(t *testing.T) {
 	h.poly.Fail(500)
 	res = h.run()
 	require.Empty(t, res.Pushed)
-	require.Equal(t, gates.CodeNoFreshSecondSource, h.skipCode(res, "rAAPL"))
-	require.Contains(t, h.logs.errors(), "second_sources_unavailable")
-	st, err := h.haltMgr.Status(context.Background())
-	require.NoError(t, err)
-	require.Nil(t, st.Halt)
+	require.Equal(t, decide.CodeNoFreshSecondSource, skipCode(res, "rAAPL"))
+	require.Contains(t, h.logs.pages(), decide.CodeSourcesDown)
+	require.False(t, h.k.State().Halt.Tripped)
 
 	// Overnight: no configured second source covers it, so the session is
 	// not priced. A planned skip: the name goes stale quietly, and repeated
 	// runs never page (even though the fakes happen to quote overnight).
 	h.av.Fail(0)
 	h.poly.Fail(0)
-	for i := 0; i < 3; i++ {
+	for i := range 3 {
 		h.refreshFeeds(fakes.StatusOvernight)
 		res = h.run()
 		require.Empty(t, res.Pushed)
-		require.Equal(t, gates.CodeNoSecondSourceConfig, h.skipCode(res, "rAAPL"))
-		require.Empty(t, h.logs.errors(), "overnight run %d", i+1)
+		require.Equal(t, decide.CodeNoSecondSourceConfig, skipCode(res, "rAAPL"))
+		require.Empty(t, h.logs.pages(), "overnight run %d", i+1)
 	}
 }
 
@@ -74,11 +70,11 @@ func TestSequencerGate(t *testing.T) {
 	h := newHarness(t, pickReality("rAAPL"))
 	h.setSequencer(1, h.now().Add(-time.Minute))
 	res := h.run()
-	require.True(t, res.Halted)
+	require.Equal(t, decide.CodeSequencerGate, skipCode(res, "rAAPL"))
 	require.Empty(t, res.Pushed)
 	h.setSequencer(0, h.now().Add(-5*time.Minute))
 	res = h.run()
-	require.True(t, res.Halted, "inside grace")
+	require.Equal(t, decide.CodeSequencerGrace, skipCode(res, "rAAPL"), "inside grace")
 	h.setSequencer(0, h.now().Add(-25*time.Minute))
 	h.refreshFeeds(fakes.StatusRegular)
 	res = h.run()
@@ -90,8 +86,8 @@ func TestMarketClosedIsQuiet(t *testing.T) {
 	h.refreshFeeds(fakes.StatusClosed)
 	res := h.run()
 	require.Empty(t, res.Pushed)
-	require.Equal(t, "market_closed", h.skipCode(res, "rAAPL"))
-	require.Empty(t, h.logs.errors())
+	require.Equal(t, decide.CodeMarketClosed, skipCode(res, "rAAPL"))
+	require.Empty(t, h.logs.pages())
 }
 
 // TestFrozenMidSkipped (POP-108): every rAAPL report is fresh, but its mid
@@ -101,23 +97,20 @@ func TestMarketClosedIsQuiet(t *testing.T) {
 func TestFrozenMidSkipped(t *testing.T) {
 	h := newHarness(t, pickReality("rAAPL", "rSPY"))
 	h.refreshFeeds(fakes.StatusRegular)
-	frozen := func() {
-		for _, a := range h.assets {
-			if a.Label != "rAAPL" {
-				continue
-			}
-			for _, id := range a.ChainlinkFeeds.AllFeedIDs() {
-				h.ds.SetOpts(id, fakes.ReportOpts{LastSeen: h.now().Add(-time.Hour)})
-			}
+	for _, a := range h.assets {
+		if a.Label != "rAAPL" {
+			continue
+		}
+		for _, id := range a.Feeds.All() {
+			h.ds.SetOpts(id, fakes.ReportOpts{LastSeen: h.now().Add(-time.Hour)})
 		}
 	}
-	frozen()
 	res := h.run()
 	require.NotContains(t, res.Pushed, "rAAPL")
 	require.Contains(t, res.Pushed, "rSPY")
 	// mid_stale, or regular_open_pending if this runs in the 10 min after
 	// 09:30 ET (the frozen mid then predates the open).
-	require.Contains(t, []string{"mid_stale", "regular_open_pending"}, h.skipCode(res, "rAAPL"))
+	require.Contains(t, []string{decide.CodeMidStale, decide.CodeRegularOpenPending}, skipCode(res, "rAAPL"))
 
 	h.refreshFeeds(fakes.StatusRegular) // mid updated now
 	res = h.run()
@@ -125,18 +118,18 @@ func TestFrozenMidSkipped(t *testing.T) {
 }
 
 // TestWideSpreadAndZeroMid (POP-108): a wide bid/ask spread is skipped
-// (warn); a zero mid is skipped before any gate and alerts (ERROR), not
-// reported as a second-source disagreement.
+// (warn); a zero mid is skipped before any gate and pages, not reported as a
+// second-source disagreement.
 func TestWideSpreadAndZeroMid(t *testing.T) {
 	h := newHarness(t, pickReality("rAAPL", "rSPY"))
 	h.refreshFeeds(fakes.StatusRegular)
 	for _, a := range h.assets {
-		for _, id := range a.ChainlinkFeeds.AllFeedIDs() {
+		for _, id := range a.Feeds.All() {
 			switch a.Label {
 			case "rAAPL": // 4% spread in regular hours (limit 1%)
 				p := h.prices[a.Ticker]
 				h.ds.SetOpts(id, fakes.ReportOpts{Bid: fakes.Price18(p * 0.98), Ask: fakes.Price18(p * 1.02)})
-				if id == a.ChainlinkFeeds.Alt {
+				if id == a.Feeds.Alt {
 					// the v8 all-hours feed has no bid/ask and would price
 					// instead (correctly): take it away, as if not entitled
 					h.ds.Fail(id, 401)
@@ -148,45 +141,50 @@ func TestWideSpreadAndZeroMid(t *testing.T) {
 	}
 	res := h.run()
 	require.Empty(t, res.Pushed)
-	require.Equal(t, "wide_spread", h.skipCode(res, "rAAPL"))
-	require.Equal(t, "zero_mid", h.skipCode(res, "rSPY"))
-	require.Contains(t, h.logs.errors(), "zero_mid")
-	require.NotContains(t, h.logs.errors(), "second_source_disagrees")
+	require.Equal(t, decide.CodeWideSpread, skipCode(res, "rAAPL"))
+	require.Equal(t, decide.CodeZeroMid, skipCode(res, "rSPY"))
+	require.Contains(t, h.logs.pages(), decide.CodeZeroMid)
+	require.NotContains(t, h.logs.pages(), decide.CodeSecondSourceDisagree)
 }
 
-// TestKMSOutage: a sustained KMS outage makes SignTx block (client-side
-// retries) until the run's context ends; three such runs trip the latch.
+// TestKMSOutage: a sustained KMS outage fails every signature within the
+// signer's time bound; each cycle priced names and landed nothing, and three
+// such cycles trip the latch.
 func TestKMSOutage(t *testing.T) {
-	h := newHarness(t, pickReality("rAAPL"))
+	h := newHarnessWith(t, pickReality("rAAPL"), harnessOpts{kms: true})
 	h.run()
-	h.kms.SetFaults(kmsemu.Faults{FailRate: 1, FailCode: codes.Unavailable})
-	for i := 0; i < 3; i++ {
+	h.kms.SetFaults(kmsfake.Faults{FailRate: 1, FailCode: codes.Unavailable})
+	for i := range 3 {
 		h.refreshFeeds(fakes.StatusRegular)
-		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 		start := time.Now()
-		_, err := h.runner.Run(ctx)
-		cancel()
-		require.Error(t, err)
-		require.Contains(t, err.Error(), "signer")
-		t.Logf("run %d failed after %s: %v", i+1, time.Since(start).Round(time.Millisecond), err)
+		res := h.run()
+		require.Empty(t, res.Pushed)
+		require.Equal(t, decide.CodeChunkFailed, skipCode(res, "rAAPL"))
+		require.Contains(t, res.Skipped[0].Reason, "sign")
+		t.Logf("run %d failed after %s: %s", i+1, time.Since(start).Round(time.Millisecond), res.Skipped[0].Reason)
 	}
-	st, err := h.haltMgr.Status(context.Background())
-	require.NoError(t, err)
-	require.NotNil(t, st.Halt, "3 failed runs trip the halt latch")
-	h.kms.SetFaults(kmsemu.Faults{})
+	st := h.k.State()
+	require.True(t, st.Halt.Tripped, "3 failed runs trip the halt latch")
+	require.Contains(t, h.logs.pages(), decide.CodeHaltTripped)
+	h.kms.SetFaults(kmsfake.Faults{})
+	// Halted: no push even with KMS back.
+	h.refreshFeeds(fakes.StatusRegular)
+	res := h.run()
+	require.Empty(t, res.Pushed)
+	require.Contains(t, h.logs.pages(), decide.CodeHalted)
 }
 
 func TestChunking(t *testing.T) {
-	h := newHarness(t, pickReality("rAAPL", "rSPY", "rNVDA", "rTSLA", "rQQQ", "rMSFT", "rGOOGL"))
-	h.runner = rebuildWithBatch(h, 3)
+	h := newHarnessWith(t, pickReality("rAAPL", "rSPY", "rNVDA", "rTSLA", "rQQQ", "rMSFT", "rGOOGL"),
+		harnessOpts{profile: func(p *profile.Profile) { p.Sender.MaxBatch = 3 }})
 	res := h.run()
 	require.Len(t, res.Pushed, 7)
-	require.Len(t, res.TxHashes, 3)
+	require.Len(t, res.Txs, 3)
 }
 
 // TestBatchRevertDropsAndPages: the on-chain guards reject a name the
 // off-chain check passed (here the admin tightens its breaker just before
-// the push). The keeper drops it, retries once without it, and alerts.
+// the push). The keeper drops it, re-estimates without it, and pages.
 func TestBatchRevertDropsAndPages(t *testing.T) {
 	h := newHarness(t, pickReality("rAAPL", "rSPY"))
 	a := pickReality("rAAPL")[0]
@@ -194,46 +192,45 @@ func TestBatchRevertDropsAndPages(t *testing.T) {
 	h.prices["AAPL"] *= 1.01
 	h.refreshFeeds(fakes.StatusRegular)
 	fired := false
-	h.estimate = func(ethereum.CallMsg) error {
-		if !fired {
+	h.proxy.onEstimate(func(data []byte) error {
+		if isPush(data) && !fired {
 			fired = true
 			h.setThresholds(a.Address, 1, 3000) // 0.01% breaker
 		}
 		return nil
-	}
+	})
 	res := h.run()
-	require.Equal(t, "batch_revert", h.skipCode(res, "rAAPL"))
+	require.Equal(t, decide.CodeBatchRevert, skipCode(res, "rAAPL"))
 	require.Equal(t, []string{"rSPY"}, res.Pushed, "retried once without the culprit")
-	require.Contains(t, h.logs.errors(), "batch_revert")
+	require.Contains(t, h.logs.pages(), decide.CodeBatchRevert)
 
 	// Next run the off-chain check catches it; the streak continues and pages.
-	h.estimate = nil
+	h.proxy.onEstimate(nil)
 	h.refreshFeeds(fakes.StatusRegular)
 	res = h.run()
-	require.Equal(t, "guard_skip", h.skipCode(res, "rAAPL"))
-	require.Contains(t, h.logs.errors(), "consecutive_skips/guard_skip")
+	require.Equal(t, decide.CodeGuardSkip, skipCode(res, "rAAPL"))
+	require.Contains(t, h.logs.pages(), decide.StreakPrefix+decide.CodeGuardSkip)
 }
 
 // TestFailedChunkSkipsOnlyItsNames: one chunk's RPC failure skips its
 // names; other chunks land, so the run succeeds and the latch is untouched.
 func TestFailedChunkSkipsOnlyItsNames(t *testing.T) {
-	h := newHarness(t, pickReality("rAAPL", "rSPY", "rNVDA"))
-	h.runner = rebuildWithBatch(h, 1)
+	h := newHarnessWith(t, pickReality("rAAPL", "rSPY", "rNVDA"), harnessOpts{profile: func(p *profile.Profile) { p.Sender.MaxBatch = 1 }})
 	h.run()
 	h.refreshFeeds(fakes.StatusRegular)
 	a := pickReality("rAAPL")[0]
-	h.estimate = func(msg ethereum.CallMsg) error {
-		if bytes.Contains(msg.Data, a.Address.Bytes()) {
+	h.proxy.onEstimate(func(data []byte) error {
+		if isPush(data) && bytes.Contains(data, a.Address.Bytes()) {
 			return errors.New("connection reset by peer")
 		}
 		return nil
-	}
+	})
 	res := h.run()
-	require.Equal(t, "chunk_failed", h.skipCode(res, "rAAPL"))
+	require.Equal(t, decide.CodeChunkFailed, skipCode(res, "rAAPL"))
 	require.ElementsMatch(t, []string{"rSPY", "rNVDA"}, res.Pushed)
-	st, err := h.haltMgr.Status(context.Background())
-	require.NoError(t, err)
-	require.Nil(t, st.Halt)
+	st := h.k.State()
+	require.False(t, st.Halt.Tripped)
+	require.Zero(t, st.Halt.FailureStreak)
 }
 
 // TestSequencerRoundNotStarted: startedAt = 0 is an invalid round.
@@ -241,45 +238,39 @@ func TestSequencerRoundNotStarted(t *testing.T) {
 	h := newHarness(t, pickReality("rAAPL"))
 	h.setSequencer(0, time.Unix(0, 0))
 	res := h.run()
-	require.True(t, res.Halted)
+	require.Equal(t, decide.CodeSequencerGate, skipCode(res, "rAAPL"))
 	require.Empty(t, res.Pushed)
-	require.Contains(t, h.logs.errors(), "sequencer_gate")
+	require.Contains(t, h.logs.pages(), decide.CodeSequencerGate)
 }
 
-// TestOraclePauseHoldsUntilCleared (D21): once an asset is paused on the
-// oracle, the keeper holds it. An admin re-seed within the breaker must not
-// be followed by an automatic unpause; only a human clear resumes it.
+// TestOraclePauseHoldsUntilCleared: once an asset is paused on the oracle,
+// the keeper holds it. An admin re-seed within the breaker must not be
+// followed by an automatic unpause; only a human release resumes it.
 func TestOraclePauseHoldsUntilCleared(t *testing.T) {
 	h := newHarness(t, pickReality("rAAPL", "rSPY"))
 	h.refreshFeeds(fakes.StatusRegular)
 	require.Contains(t, h.run().Pushed, "rAAPL")
 	a := pickReality("rAAPL")[0]
-	price := h.oraclePrice(a)
-
-	b := new(ghostabi.Builder)
-	arr := b.EnterDynamicArray()
-	arr.Address(a.Address)
-	arr.Exit()
-	h.sendAs(common.HexToAddress(anvilAdmin), h.oracle, b.Finish(ghostabi.SIG("pauseAssets", ghostabi.SLICE(ghostabi.ADDRESS)).Fn()))
+	price := h.lastPrice(a)
+	h.adminPause(a.Address)
 
 	h.warp(time.Minute)
 	h.refreshFeeds(fakes.StatusRegular)
 	res := h.run()
-	require.Equal(t, "operator_hold", h.skipCode(res, "rAAPL"))
+	require.Equal(t, decide.CodeOperatorHold, skipCode(res, "rAAPL"))
 	require.Contains(t, res.Pushed, "rSPY")
-	require.Contains(t, h.logs.errors(), "operator_hold_set")
+	require.Contains(t, h.logs.pages(), decide.CodeOperatorHoldSet)
 
 	// A re-seed (possibly by a compromised admin) does not resume pricing.
 	h.adminSetPrice(a.Address, price)
 	h.warp(time.Minute)
 	h.refreshFeeds(fakes.StatusRegular)
-	require.Equal(t, "operator_hold", h.skipCode(h.run(), "rAAPL"))
+	require.Equal(t, decide.CodeOperatorHold, skipCode(h.run(), "rAAPL"))
 
-	st, err := h.state.Load()
-	require.NoError(t, err)
-	st.Get("rAAPL").Hold.Released = true // keeper-state clear-hold rAAPL
-	require.NoError(t, h.state.Save(st))
+	h.operator(state.OpRelease, map[string]string{"label": "rAAPL"})
 	h.warp(time.Minute)
 	h.refreshFeeds(fakes.StatusRegular)
 	require.Contains(t, h.run().Pushed, "rAAPL")
+	paused, _ := h.assetConfig(a.Address)
+	require.False(t, paused, "the push after release unpaused the asset")
 }

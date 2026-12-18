@@ -39,6 +39,23 @@ var oldClasses = map[string]Class{
 	"dividend_exceeds_breaker": Warn,
 }
 
+// newClasses pins the codes added in v3 (BRIEF "Codes and alerts").
+var newClasses = map[string]Class{
+	"primary_unavailable": Warn, "state_conflict": Page, "reorg_detected": Page, "keeper_balance_low": Warn,
+	"emergency_pause_sent": Page, "emergency_pause_failed": Page, "emergency_pause_rate_limited": Page,
+	// The test tier runs with the gate off on purpose: a planned, logged
+	// relaxation that must never page.
+	"stock_gate_off": Info, "follower_catching_up": Info,
+	"operator_log_truncated": Page, "operator_command_rejected": Warn,
+}
+
+func TestNewCodesHaveTheirClass(t *testing.T) {
+	for code, want := range newClasses {
+		require.True(t, Known(code), code)
+		require.Equal(t, want, ClassOf(code), code)
+	}
+}
+
 func TestOldCodesKeepTheirClass(t *testing.T) {
 	for code, want := range oldClasses {
 		require.True(t, Known(code), code)
@@ -53,7 +70,7 @@ func TestOldCodesKeepTheirClass(t *testing.T) {
 // emit codes has a class in the table.
 func TestEveryDeclaredCodeHasAClass(t *testing.T) {
 	var found []string
-	for _, dir := range []string{".", "../reality", "../state"} {
+	for _, dir := range []string{".", "../reality", "../state", "../keeper", "../alert"} {
 		files, err := filepath.Glob(filepath.Join(dir, "*.go"))
 		require.NoError(t, err)
 		for _, f := range files {

@@ -1,0 +1,86 @@
+package keeper
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/oku-trade/poppie/internal/profile"
+	"github.com/oku-trade/poppie/internal/state"
+)
+
+var t0 = time.Date(2026, 12, 18, 15, 0, 0, 0, time.UTC)
+
+// The /status document has the shape liteUi's KeeperPage reads.
+func TestStatusShape(t *testing.T) {
+	st := state.New("arbitrum-c", state.Init{})
+	st.Name("rAAPL").LastPushTime = t0
+	st.Name("rSPY").SkipStreak, st.Name("rSPY").LastSkipCode = 2, "mid_stale"
+	st.Halt = state.Halt{Tripped: true, Reason: "3 consecutive failed cycles", At: t0, FailureStreak: 3}
+	st.AddRun(state.Run{ID: "r1", At: t0.Add(123 * time.Millisecond), Pushed: []string{}, Skipped: []state.Skip{{Label: "rSPY", Code: "mid_stale", Reason: "x"}},
+		Txs: []state.Tx{{Hash: "0x01", Block: 5}}, Errors: []state.RunError{{Sev: "warn", Kind: "mid_stale", Message: "x", Asset: "rSPY"}}, Duration: "1.2s"})
+	raw, err := json.Marshal(statusOf(st))
+	require.NoError(t, err)
+	require.JSONEq(t, `{"enabled":true,
+		"state":{"names":{"rAAPL":{"last_push_time":"2026-12-18T15:00:00Z","skip_streak":0},"rSPY":{"skip_streak":2,"last_skip_code":"mid_stale"}}},
+		"halt":{"tripped":true,"reason":"3 consecutive failed cycles","at":"2026-12-18T15:00:00Z","failure_streak":3},
+		"runs":[{"file":"r1","at":"2026-12-18T15:00:00Z","pushed":[],"skipped":[{"label":"rSPY","code":"mid_stale","reason":"x"}],
+			"txs":[{"hash":"0x01","block":5}],"errors":[{"sev":"warn","kind":"mid_stale","message":"x","asset":"rSPY"}],"duration":"1.2s"}]}`, string(raw))
+
+	empty, err := json.Marshal(statusOf(state.New("arbitrum-c", state.Init{})))
+	require.NoError(t, err)
+	require.JSONEq(t, `{"enabled":true,"state":{"names":{}},"halt":null,"runs":[]}`, string(empty))
+}
+
+func TestHealth(t *testing.T) {
+	cadence := 30 * time.Minute
+	ok := &snapshot{health: health{lastCycle: t0, lastOK: t0, priced: true}}
+	require.Empty(t, unhealthy(ok, cadence, t0.Add(time.Hour)))
+	require.Equal(t, "halted", unhealthy(&snapshot{halted: true, health: ok.health}, cadence, t0))
+	require.Equal(t, "no push cycle within twice the cadence", unhealthy(ok, cadence, t0.Add(time.Hour+time.Second)))
+	failing := &snapshot{health: health{lastCycle: t0.Add(55 * time.Minute), lastOK: t0, priced: true}}
+	require.Equal(t, "no successful push cycle within twice the cadence in a priced session", unhealthy(failing, cadence, t0.Add(61*time.Minute)))
+	closed := &snapshot{health: health{lastCycle: t0.Add(55 * time.Minute), lastOK: t0}}
+	require.Empty(t, unhealthy(closed, cadence, t0.Add(61*time.Minute)), "nothing to price: not a failure")
+}
+
+func TestHealthzAndStatusHandlers(t *testing.T) {
+	p, err := profile.Load("arbitrum-c")
+	require.NoError(t, err)
+	k := &Keeper{p: p, now: func() time.Time { return t0 }, st: state.New("arbitrum-c", state.Init{}), health: health{lastCycle: t0, lastOK: t0}}
+	k.publish()
+	srv := httptest.NewServer(k.Handler())
+	defer srv.Close()
+	get := func(path string) int {
+		resp, err := http.Get(srv.URL + path)
+		require.NoError(t, err)
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	require.Equal(t, http.StatusOK, get("/healthz"))
+	require.Equal(t, http.StatusOK, get("/status"))
+	require.Equal(t, http.StatusNotFound, get("/"))
+	k.st.Halt.Tripped = true
+	k.publish()
+	require.Equal(t, http.StatusServiceUnavailable, get("/healthz"))
+}
+
+func TestGaps(t *testing.T) {
+	p, err := profile.Load("arbitrum-c")
+	require.NoError(t, err)
+	all := Gaps(Facts{})
+	require.Len(t, all, 6)
+	best := Gaps(Facts{KMS: true, SecondSources: 2, Discord: true})
+	require.Equal(t, []string{
+		"RPC: one endpoint, no quorum (multi-RPC quorum is not implemented)",
+		"state store: a local volume, not a shared store (not implemented)",
+		"Data Streams: DON report signatures are not verified (POP-123, not implemented)",
+	}, best, "production never starts today")
+	relaxed := Relaxed(p, Facts{Discord: true})
+	require.Contains(t, relaxed, "stock gate off: D11 is not enforced, names are priced on Data Streams alone")
+	require.Contains(t, relaxed, "signer: a local private key, not a KMS key")
+}

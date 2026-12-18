@@ -660,7 +660,8 @@ func TestSettle(t *testing.T) {
 }
 
 // With the stock gate off, names price on Data Streams alone, every cycle
-// warns that D11 is not enforced, and quotes are not consulted.
+// logs (info, never a page) that D11 is not enforced, and quotes are not
+// consulted.
 func TestStockGateOff(t *testing.T) {
 	f := newFixture(t)
 	f.p.StockGate = profile.StockGate{Off: true}
@@ -670,7 +671,7 @@ func TestStockGateOff(t *testing.T) {
 		require.Nil(t, out.Failure)
 		require.Len(t, out.Pushes(), 2)
 		require.Equal(t, []string{CodeStockGateOff}, alertCodes(out))
-		require.Equal(t, Warn, out.Alerts[0].Class)
+		require.Equal(t, Info, out.Alerts[0].Class)
 		require.Contains(t, out.Alerts[0].Detail, "D11 is not enforced")
 	}
 	// A disagreeing quote is ignored.

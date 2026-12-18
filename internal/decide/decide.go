@@ -47,6 +47,9 @@ const (
 	CodeFeedNotEntitled  = "feed_not_entitled"
 	CodeNoSecondSources  = "no_second_sources"
 	CodeStockGateOff     = "stock_gate_off"
+	// CodeCatchingUp: the log follower has not reached the safe block, so
+	// issuer state is incomplete; names are held (planned).
+	CodeCatchingUp = "follower_catching_up"
 	// CodeRPC is a run-level read that came back incomplete.
 	CodeRPC = "rpc"
 )

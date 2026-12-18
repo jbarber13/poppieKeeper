@@ -253,6 +253,9 @@ func TestAnvilPinnedReads(t *testing.T) {
 	require.True(t, r.Assets[assetB].Configured)
 	require.True(t, r.Assets[assetB].LastPrice.IsZero())
 	require.NoError(t, n.o.HasCode(n.ctx, b1))
+	seq, err := n.o.Sequencer(n.ctx, b1)
+	require.NoError(t, err)
+	require.Equal(t, r.Sequencer, seq, "the standalone sequencer read matches the batched one")
 	// Split across several aggregate3 calls, the reads are the same.
 	n.c.maxCalls = 2
 	split, err := n.o.Read(n.ctx, b1, n.keeper.Address(), []common.Address{assetA, assetB})

@@ -6,6 +6,7 @@ import (
 	"math/big"
 	"time"
 
+	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
@@ -136,6 +137,15 @@ func (o *Oracle) Configs(ctx context.Context, b issuer.Block, assets []common.Ad
 		return nil, err
 	}
 	return decodeConfigs(assets, res)
+}
+
+// Sequencer reads the sequencer uptime feed at b.
+func (o *Oracle) Sequencer(ctx context.Context, b issuer.Block) (decide.Sequencer, error) {
+	raw, err := o.c.CallAt(ctx, ethereum.CallMsg{To: &o.sequencer, Data: sigLatestRoundData.Fn()}, b.Hash)
+	if err != nil {
+		return decide.Sequencer{}, fmt.Errorf("sequencer feed at block %d: %w", b.Number, err)
+	}
+	return decodeSequencer(raw)
 }
 
 // HasCode fails unless the oracle has code at b.

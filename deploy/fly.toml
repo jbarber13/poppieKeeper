@@ -1,0 +1,45 @@
+# Poppie keeper, Arbitrum test instance C. One machine, one volume, no public ports:
+# liteUi reads http://poppie-arb-keeper.internal:8080/status on the private network.
+# Deploy from the repo root:
+#   fly deploy . -c deploy/fly.toml --dockerfile deploy/Dockerfile --build-arg VERSION=$(git describe --always --dirty)
+# Secrets (fly secrets set): POPPIE_RPC_URL, KEEPER_PRIVATE_KEY, STREAMS_USER_ID, STREAMS_SECRET,
+# POPPIE_DISCORD_WEBHOOK. Operator commands run in the machine (no shell in the image):
+#   fly ssh console -C "/poppie state hold --label rAAPL --operator NAME --reason WHY"
+app = "poppie-arb-keeper"
+primary_region = "iad"
+kill_signal = "SIGTERM"
+kill_timeout = 60
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  POPPIE_PROFILE = "arbitrum-c"
+  POPPIE_STATE_DIR = "/data"
+  POPPIE_LISTEN = ":8080"
+
+[mounts]
+  source = "keeper_data"
+  destination = "/data"
+
+# Private network only: no [http_service] and no public [[services]] ports.
+[[services]]
+  internal_port = 8080
+  protocol = "tcp"
+  auto_stop_machines = "off"
+  auto_start_machines = false
+  min_machines_running = 1
+
+[checks]
+  [checks.healthz]
+    type = "http"
+    port = 8080
+    path = "/healthz"
+    method = "GET"
+    interval = "60s"
+    timeout = "5s"
+    grace_period = "30m"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "256mb"

@@ -1,132 +1,117 @@
-# poppie
+# Poppie keeper
 
-> **Branch `v2`:** also holds the Arbitrum v2 keeper, the public reference
-> implementation of the Arbitrum keeper (not the production build); see
-> [`V2.md`](V2.md). The production requirements live in poppieOracle
-> `docs/production/` (github.com/gfx-labs/poppie-oracle). This README
-> describes the v1 BSC keeper.
+One long-lived Go process that pushes stock prices (Chainlink Data Streams equity price x the issuer's
+on-chain multiplier) to the PoppieEulerOracle on Arbitrum, and runs the D21 emergency asset freeze. The
+requirements live in the contracts repo (`Keeper.md` K-1..K-75, `Monitor.md` section 5); this repo is the
+implementation. Deployed on Fly.io as `poppie-arb-keeper` (Arbitrum test instance C).
 
-Keeper infrastructure for `PoppieEulerOracle`: fetches asset prices
-(Chainlink Data Streams per asset; Pyth Hermes where configured), applies the
-per-asset Ondo shares multiplier, and pushes
-validated 18-decimal prices on-chain via `keeperPushPrices`. Includes
-per-asset pause support via the Ondo halt gate, a health monitor, and a
-halt latch that freezes pushes until human intervention.
-
-## Deployments
-
-| Environment | Chain | Oracle | Keeper |
-|-------------|-------|--------|--------|
-| dev | BSC (56) | [`0x8cCFe4A49614DE7F3204D436b254fC874De9AC76`](https://bscscan.com/address/0x8cCFe4A49614DE7F3204D436b254fC874De9AC76) (per `pkg/chains/dev.go`) | `0x9e77D62f664cb1ebe40C0629841e69Dbf7f646e1` (GCP KMS HSM) |
-
-25 Ondo GM tokens configured (BSC production asset set). Contracts
-verified on BSCScan.
-
-## Programs
-
-| Binary | Role | Deployment |
-|--------|------|------------|
-| `cmd/push` | One-shot price push | Cloud Run Job, triggered by Cloud Scheduler |
-| `cmd/monitor` | One-shot health checks (read-only, no signer) | Cloud Run Job, triggered by Cloud Scheduler |
-| `cmd/push-local` / `cmd/monitor-local` | Same, for local development | Env-var secrets + local private key + `.env` file |
-
-Each chain is a **separate Cloud Run Job** selected by `POPPIE_CHAIN`.
-Cloud Scheduler triggers job executions on a cron schedule.
-
-## Push flow
-
-1. Check the **halt latch** — if latched, refuse to run and emit ERROR
-   (continuous alerting until a human clears it).
-2. **Preflight**: verify keeper address matches on-chain, check keeper
-   balance against warn/min thresholds.
-3. Batch-fetch Pyth prices from Hermes for **every enabled trading
-   session** (reg/pre/post/overnight feeds, one request).
-4. Batch-read on-chain asset state via Multicall3 (`getAssetConfig`).
-5. Check the **Ondo halt gate** (`/v1/status/assets`) — call
-   `pauseAssets` on-chain for assets with active `ASSET_PAUSED` events.
-   Fails open on API errors.
-6. Per asset:
-   - Skip if paused on-chain (paused assets are included in the push —
-     the contract auto-unpauses on a valid in-band push after admin sets
-     a reference price).
-   - Select the **freshest live session price** (publish time within
-     `POPPIE_FEED_FRESHNESS`); no live session → asset holds still.
-   - Fetch the shares multiplier: **Ondo GM API** primary, on-chain
-     `getSValue(address)` fallback.
-   - Compute `price = pyth * 10^(18+expo) * multiplier / 1e18` in pure
-     uint256 math.
-   - Preflight both on-chain guards locally (per-push circuit breaker +
-     cumulative deviation cap); skip assets that would revert.
-7. Sign `keeperPushPrices` with GCP KMS HSM, submit, wait for receipt.
-8. Record success/failure in the halt latch (streak counter trips the
-   latch after N consecutive failures; on-chain reverts trip immediately).
-
-## Pause / unpause flow
+## Layout
 
 ```
-Ondo halt gate → keeper calls pauseAssets → price zeroed on-chain
-  → admin reviews, calls adminSetPrice (reference) → still paused
-  → keeper's next push validates against reference → auto-unpauses
+cmd/poppie/           main and subcommands
+internal/profile/     embedded per-deployment profile (profiles/<name>.json): addresses, assets, every threshold
+internal/state/       state.json (schema 1, flock + generation CAS, atomic replace) and the operator log
+internal/decide/      pure decisions: code table, session select, stock gate, guards, skip streaks, holds
+internal/issuer/      Issuer interface and registry
+internal/reality/     Reality rToken issuer: registry events, book, multiplier gate, reader
+internal/datastreams/ Data Streams fetch, decode, feed binding
+internal/quotes/      second sources (Alpha Vantage, Polygon); none in the test tier
+internal/chain/       RPC client (block-hash pinned reads), log follower, oracle ABI, sender, signers
+internal/alert/       severity routing, dedupe, log and Discord sinks
+internal/keeper/      the service: main loop, push cycle, D21, /status, /healthz
+internal/authority/   post-quantum authority signer and keeper-account digest
+deploy/               Dockerfile and fly.toml
+test/arbfork/         end-to-end scenarios on an anvil fork of Arbitrum
 ```
 
-The keeper cannot unpause without admin setting a non-zero reference
-price first (lastPrice is zeroed on pause). The first post-pause price
-is validated against both guards.
+## Running
 
-## Monitor checks
-
-| Check | Severity |
-|-------|----------|
-| `asset_not_configured` | error |
-| `price_stale` (>80% of `maxPriceAge` warn, >100% error) | warning/error |
-| `guard_proximity` (>70% of CB/cumCap warn, breached error) | warning/error |
-| `keeper_balance_critical` (below min) | error |
-| `keeper_balance_low` (below warn, above min) | warning |
-
-All findings are structured JSON log entries shaped for GCP Cloud
-Logging (`severity`/`message` keys). Log-based alerting policies fire
-on them.
-
-## Configuration
-
-**In-code** (`pkg/chains/`): chains, assets, feed IDs, multiplier types,
-guard thresholds, balance thresholds. Financial configuration that must
-go through code review and a rebuild to change.
-
-**Environment** (`POPPIE_*` env vars): deployment concerns — which chain,
-which GCP project, which KMS key, operational overrides. See
-`.env.example`.
-
-Startup fails fast on any invalid configuration.
-
-## Infrastructure
-
-GCP, managed by Pulumi (the `infra/` stack is not part of this public snapshot):
-- **Cloud Run Jobs** (push + monitor per chain, one execution at a time)
-- **Cloud Scheduler** (cron triggers)
-- **KMS** (HSM secp256k1 signing key per chain — key never leaves HSM)
-- **Secret Manager** (RPC URLs, API keys)
-- **Cloud Build** (CI: `ko` builds on push to main, auto-deploys)
-- **Monitoring** (log-based alerts, security dashboard, invocation
-  cadence alerts)
-
-## CI
-
-Pushes to `main` trigger Cloud Build:
-1. `ko build ./cmd/push ./cmd/monitor` (Go binary → distroless container)
-2. Push to Artifact Registry (`:SHA` + `:latest`)
-3. Cloud Run Jobs pick up `:latest` on next execution
-
-## Development
-
-```sh
-# local development (reads .env file)
-go run ./cmd/push-local
-go run ./cmd/monitor-local
-
-# unit tests
-go test ./pkg/...
-
-# integration tests (deploys real contracts to Anvil)
-go test ./test/integration/
 ```
+make build                     # bin/poppie
+make check                     # gofmt, vet, staticcheck, govulncheck, race tests (what CI runs)
+make test                      # race tests
+make test-fork                 # fork scenarios: anvil, forge, ARB_RPC_URL or ALCHEMY_API_KEY in .env
+```
+
+`make test-fork` is the reproducible local end-to-end run: it forks Arbitrum, deploys an oracle, and drives the
+real service (follower, push cycles, D21, operator log, HTTP) against fake Data Streams and second sources.
+
+To run the binary against an anvil fork of the live instance, fork Arbitrum (`anvil --fork-url $ARB_RPC_URL`),
+point `POPPIE_RPC_URL` at it and use the instance's keeper key (the keeper refuses to start unless the signer is the
+profile's expected keeper and `oracle.keeper()`):
+
+```
+export POPPIE_PROFILE=arbitrum-c POPPIE_RPC_URL=http://127.0.0.1:8545 POPPIE_STATE_DIR=./.state \
+       POPPIE_LISTEN=127.0.0.1:8080 KEEPER_PRIVATE_KEY=... STREAMS_USER_ID=... STREAMS_SECRET=...
+bin/poppie config validate
+bin/poppie state init --ack-bootstrap --operator you --reason "local fork"
+bin/poppie run
+curl -s 127.0.0.1:8080/status
+```
+
+## Environment
+
+Only endpoints and secrets; everything else is in the profile. Secrets are unset after they are read.
+
+| Variable | |
+|---|---|
+| `POPPIE_PROFILE` | embedded profile name (`arbitrum-c`) |
+| `POPPIE_RPC_URL` | Arbitrum RPC (one endpoint; secret: carries the API key) |
+| `POPPIE_STATE_DIR` | state directory, default `/data` |
+| `KEEPER_PRIVATE_KEY` or `POPPIE_KMS_KEY_NAME` | signer: local key (deployed) or a GCP KMS key version |
+| `STREAMS_USER_ID`, `STREAMS_SECRET` | Chainlink Data Streams credentials |
+| `POPPIE_DISCORD_WEBHOOK` | pager for page-class alerts (optional in the test tier) |
+| `POPPIE_LISTEN` | HTTP address for `/status` and `/healthz`, default `:8080` |
+| `POPPIE_LOG_LEVEL` | `DEBUG`, `INFO` (default), `WARN`, `ERROR` |
+
+## State and operator commands
+
+The service is the only writer of `state.json`. A missing, corrupt or unknown-schema state refuses to start;
+`poppie state init --ack-bootstrap --operator NAME --reason WHY` creates it (the first cycle then accepts every
+current multiplier and pages `multiplier_bootstrapped`). Operator commands append to `operator.log`; the running
+service applies them within seconds and records them in the state's audit trail:
+
+```
+poppie state show
+poppie state hold|release --label rAAPL --operator NAME --reason WHY
+poppie state halt|unhalt --operator NAME --reason WHY
+poppie state clear-trip --token 0x...|beacon --operator NAME --reason WHY
+poppie state clear-delisted --token 0x... --operator NAME --reason WHY
+poppie state calendar-add --ticker AAPL --type split --ex-date 2027-01-05 --ratio 4 [--amount A --note N] --operator NAME --reason WHY
+poppie state calendar-use --key KEY --action 0x... --operator NAME --reason WHY
+poppie state calendar-unuse --key KEY --operator NAME --reason WHY
+poppie key address | key authority-smoke --key KMS_KEY_VERSION [--alg ml-dsa-44|secp256k1]
+poppie config validate [--tier production]
+poppie version
+```
+
+On Fly the image has no shell: `fly ssh console -C "/poppie state hold --label rAAPL --operator NAME --reason WHY"`.
+
+## D21 asset freeze and the gap-fix flow
+
+An `AdminPriceForced` on an asset that was not paused at that block is answered with `pauseAssets([asset])` from
+the keeper key (at most 5 per rolling hour; beyond that `emergency_pause_rate_limited` pages and nothing is sent).
+It ignores the halt latch, the balance floor and second sources, waits while the sequencer is down, and preempts a
+running push before its next chunk. A landed pause pages `emergency_pause_sent` and holds the name until an operator
+releases it. A legitimate price fix therefore goes:
+
+1. pause the asset (`pauseAssets`, admin or keeper);
+2. `adminSetPrice` while it is paused (a forced price on a paused asset is a re-seed, not a trigger);
+3. `poppie state release --label ...`;
+4. the keeper's next push (within the breaker of the re-seed) unpauses the asset on-chain.
+
+The same holds for a new listing: `configureAssets` creates an unpaused asset, so seed it while paused
+(configure, pause, `adminSetPrice`, release). `AdminPriceForced` events in blocks before the keeper's first start
+are not acted on.
+
+## Tiers
+
+`test` (instance C) starts with one WARN listing every relaxed guarantee. `production` refuses to start while any
+of these is missing; `poppie config validate --tier production` prints the list:
+
+- a KMS signer (not a local key);
+- at least one second price source (D11; the test tier runs with the stock gate off);
+- two or more RPCs with a quorum (not implemented);
+- a shared state store (not implemented);
+- a Discord webhook;
+- Data Streams DON signature verification (POP-123, not implemented).
