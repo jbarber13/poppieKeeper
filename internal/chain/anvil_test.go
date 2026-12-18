@@ -287,9 +287,12 @@ func TestAnvilPinnedReads(t *testing.T) {
 	head, err := n.c.Head(n.ctx)
 	require.NoError(t, err)
 	require.Equal(t, head.Number-2, n.pin().Number)
-	// A pinned block older than the head lag limit fails.
+	// A pinned block older than the head lag limit fails. anvil can stamp
+	// blocks mined in one second ahead of the wall clock, so wait until the
+	// wall clock is past the pinned block's own time.
+	pinned := n.pin()
 	n.c.maxLag = time.Nanosecond
-	time.Sleep(1100 * time.Millisecond)
+	time.Sleep(time.Until(pinned.Time.Add(1100 * time.Millisecond)))
 	_, err = n.c.Pin(n.ctx)
 	require.ErrorContains(t, err, "behind wall clock")
 }
