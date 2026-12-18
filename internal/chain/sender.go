@@ -1,0 +1,323 @@
+package chain
+
+import (
+	"context"
+	"fmt"
+	"math/big"
+	"strings"
+	"time"
+
+	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/common/hexutil"
+	"github.com/ethereum/go-ethereum/core/types"
+
+	"github.com/oku-trade/poppie/internal/profile"
+)
+
+const (
+	// sendAttempts bounds broadcasts of one nonce (first send plus resends).
+	sendAttempts = 3
+	// pendingWait bounds the startup wait for an earlier pending transaction.
+	pendingWait = 2 * time.Minute
+)
+
+// Call is one transaction to the oracle.
+type Call struct {
+	To   common.Address
+	Data []byte
+}
+
+// Receipt is a transaction that landed successfully.
+type Receipt struct {
+	Hash      common.Hash
+	Block     uint64
+	BlockHash common.Hash
+	GasUsed   uint64
+	// Priced are the assets with a PriceUpdated log; Paused those with an
+	// AssetPaused log (emitted by the oracle, in log order).
+	Priced []common.Address
+	Paused []common.Address
+}
+
+// FailedError is a transaction mined with status 0.
+type FailedError struct {
+	Hash    common.Hash
+	Block   uint64
+	GasUsed uint64
+}
+
+func (e *FailedError) Error() string {
+	return fmt.Sprintf("tx %s failed on-chain in block %d (gas used %d)", e.Hash.Hex(), e.Block, e.GasUsed)
+}
+
+// UnconfirmedError is a transaction with no receipt after every attempt. It
+// may still land; the next Submit re-reads the nonce.
+type UnconfirmedError struct {
+	Nonce  uint64
+	Hashes []common.Hash
+}
+
+func (e *UnconfirmedError) Error() string {
+	return fmt.Sprintf("nonce %d: no receipt after %d broadcasts (last %s)", e.Nonce, len(e.Hashes), e.Hashes[len(e.Hashes)-1].Hex())
+}
+
+// Sender signs and sends the keeper's transactions. It is the only owner of
+// the keeper nonce and is not safe for concurrent use.
+type Sender struct {
+	c      *Client
+	signer Signer
+	cfg    profile.Sender
+	oracle common.Address
+	nonce  uint64
+	poll   time.Duration
+}
+
+// NewSender reads the signer's nonce. If a transaction is pending (pending
+// nonce above latest) it waits a bounded time for it to land, then fails.
+func NewSender(ctx context.Context, c *Client, s Signer, p *profile.Profile) (*Sender, error) {
+	return newSender(ctx, c, s, p, pendingWait, time.Second)
+}
+
+func newSender(ctx context.Context, c *Client, s Signer, p *profile.Profile, wait, poll time.Duration) (*Sender, error) {
+	x := &Sender{c: c, signer: s, cfg: p.Sender, oracle: p.Oracle, poll: poll}
+	deadline := time.Now().Add(wait)
+	for {
+		latest, err := c.NonceAt(ctx, s.Address(), "latest")
+		if err != nil {
+			return nil, err
+		}
+		pending, err := c.NonceAt(ctx, s.Address(), "pending")
+		if err != nil {
+			return nil, err
+		}
+		if pending <= latest {
+			x.nonce = latest
+			return x, nil
+		}
+		if time.Now().After(deadline) {
+			return nil, fmt.Errorf("sender: %s has %d pending transaction(s) (nonce %d, pending %d) that did not land within %s; resolve them before starting",
+				s.Address().Hex(), pending-latest, latest, pending, wait)
+		}
+		if err := sleep(ctx, poll); err != nil {
+			return nil, err
+		}
+	}
+}
+
+// Address is the signer's address.
+func (x *Sender) Address() common.Address { return x.signer.Address() }
+
+// Nonce is the next nonce the sender will use.
+func (x *Sender) Nonce() uint64 { return x.nonce }
+
+// Submit estimates, signs, sends and waits for call. A revert at estimate is
+// a *RevertError (nothing is sent). A mined failure is a *FailedError; no
+// receipt after every attempt is an *UnconfirmedError.
+func (x *Sender) Submit(ctx context.Context, call Call) (*Receipt, error) {
+	if err := x.sync(ctx); err != nil {
+		return nil, err
+	}
+	est, err := x.estimate(ctx, call)
+	if err != nil {
+		return nil, err
+	}
+	gas, err := GasLimit(est, x.cfg.GasLimitBufferBps, x.cfg.MaxGasLimit)
+	if err != nil {
+		return nil, err
+	}
+	nonce := x.nonce
+	var sent []*types.Transaction
+	for attempt := 1; attempt <= sendAttempts; attempt++ {
+		tx, err := x.broadcast(ctx, call, nonce, gas, last(sent))
+		if err != nil {
+			if len(sent) == 0 {
+				return nil, err
+			}
+		} else if tx != last(sent) {
+			sent = append(sent, tx)
+		}
+		r, err := x.wait(ctx, sent)
+		if r != nil || err != nil {
+			x.nonce = nonce + 1
+			return r, err
+		}
+		// No receipt in time. If the nonce moved past ours, one of our
+		// transactions (or another sender's) used it.
+		latest, nerr := x.c.NonceAt(ctx, x.signer.Address(), "latest")
+		if nerr != nil {
+			return nil, nerr
+		}
+		if latest > nonce {
+			x.nonce = latest
+			if r, err := x.receipt(ctx, sent); r != nil || err != nil {
+				return r, err
+			}
+			return nil, fmt.Errorf("nonce %d used by a transaction this sender did not send", nonce)
+		}
+	}
+	return nil, &UnconfirmedError{Nonce: nonce, Hashes: hashes(sent)}
+}
+
+// sync moves the nonce to the chain's latest when they differ (a reorg, or
+// a transaction from elsewhere).
+func (x *Sender) sync(ctx context.Context) error {
+	latest, err := x.c.NonceAt(ctx, x.signer.Address(), "latest")
+	if err != nil {
+		return err
+	}
+	x.nonce = latest
+	return nil
+}
+
+func (x *Sender) estimate(ctx context.Context, call Call) (uint64, error) {
+	var v hexutil.Uint64
+	arg := map[string]any{"from": x.signer.Address(), "to": call.To, "data": hexutil.Bytes(call.Data)}
+	if err := x.c.rpc.CallContext(ctx, &v, "eth_estimateGas", arg); err != nil {
+		if rev := revertOf(err); rev != nil {
+			return 0, rev
+		}
+		return 0, fmt.Errorf("rpc: estimate gas: %w", err)
+	}
+	return uint64(v), nil
+}
+
+// broadcast prices, signs and sends one transaction at nonce. With prev set,
+// it resends prev unless the recomputed fee is higher.
+func (x *Sender) broadcast(ctx context.Context, call Call, nonce, gas uint64, prev *types.Transaction) (*types.Transaction, error) {
+	h, err := x.c.header(ctx, "latest")
+	if err != nil {
+		return nil, err
+	}
+	if h.BaseFee == nil {
+		return nil, fmt.Errorf("rpc: latest block has no base fee")
+	}
+	var tip hexutil.Big
+	if err := x.c.rpc.CallContext(ctx, &tip, "eth_maxPriorityFeePerGas"); err != nil {
+		return nil, fmt.Errorf("rpc: priority fee: %w", err)
+	}
+	feeCap, tipCap, err := Fees(h.BaseFee.ToInt(), tip.ToInt(), x.cfg.GasBufferBps, x.cfg.MaxFeePerGasWei.Int)
+	if err != nil {
+		return nil, err
+	}
+	tx := prev
+	if prev == nil || feeCap.Cmp(prev.GasFeeCap()) > 0 {
+		unsigned := types.NewTx(&types.DynamicFeeTx{ChainID: x.c.chainID, Nonce: nonce, GasTipCap: tipCap, GasFeeCap: feeCap,
+			Gas: gas, To: &call.To, Data: call.Data})
+		if tx, err = x.signer.SignTx(ctx, unsigned, x.c.chainID); err != nil {
+			return nil, fmt.Errorf("sign: %w", err)
+		}
+		if from, err := types.Sender(types.LatestSignerForChainID(x.c.chainID), tx); err != nil || from != x.signer.Address() {
+			return nil, fmt.Errorf("sign: signature does not recover to %s", x.signer.Address().Hex())
+		}
+	}
+	raw, err := tx.MarshalBinary()
+	if err != nil {
+		return nil, err
+	}
+	var hash common.Hash
+	if err := x.c.rpc.CallContext(ctx, &hash, "eth_sendRawTransaction", hexutil.Bytes(raw)); err != nil && !alreadyKnown(err) {
+		return nil, fmt.Errorf("rpc: send: %w", err)
+	}
+	return tx, nil
+}
+
+func alreadyKnown(err error) bool {
+	m := strings.ToLower(err.Error())
+	return strings.Contains(m, "already known") || strings.Contains(m, "already imported")
+}
+
+// wait polls for a receipt of any sent transaction until the confirm timeout.
+func (x *Sender) wait(ctx context.Context, sent []*types.Transaction) (*Receipt, error) {
+	deadline := time.Now().Add(x.cfg.ConfirmTimeout.Duration)
+	for {
+		if r, err := x.receipt(ctx, sent); r != nil || err != nil {
+			return r, err
+		}
+		left := time.Until(deadline)
+		if left <= 0 {
+			return nil, nil
+		}
+		if err := sleep(ctx, min(x.poll, left)); err != nil {
+			return nil, err
+		}
+	}
+}
+
+// receipt returns the receipt of whichever sent transaction landed. Lookup
+// errors read as "not yet".
+func (x *Sender) receipt(ctx context.Context, sent []*types.Transaction) (*Receipt, error) {
+	for _, tx := range sent {
+		r, err := x.c.eth.TransactionReceipt(ctx, tx.Hash())
+		if err != nil || r == nil {
+			continue
+		}
+		if r.Status != types.ReceiptStatusSuccessful {
+			return nil, &FailedError{Hash: r.TxHash, Block: r.BlockNumber.Uint64(), GasUsed: r.GasUsed}
+		}
+		out := &Receipt{Hash: r.TxHash, Block: r.BlockNumber.Uint64(), BlockHash: r.BlockHash, GasUsed: r.GasUsed}
+		for _, l := range r.Logs {
+			e, ok := DecodeEvent(x.oracle, *l)
+			switch {
+			case !ok:
+			case e.Name == "PriceUpdated":
+				out.Priced = append(out.Priced, e.Asset)
+			case e.Name == "AssetPaused":
+				out.Paused = append(out.Paused, e.Asset)
+			}
+		}
+		return out, nil
+	}
+	return nil, nil
+}
+
+// GasLimit buffers an estimate by bufferBps and caps it at max. An estimate
+// above max is an error.
+func GasLimit(est, bufferBps, max uint64) (uint64, error) {
+	if est > max {
+		return 0, fmt.Errorf("gas estimate %d above cap %d", est, max)
+	}
+	return min(est+est*bufferBps/10_000, max), nil
+}
+
+// Fees prices a dynamic-fee transaction: the tip buffered by bufferBps, and
+// a fee cap of twice the base fee plus the tip, clamped to maxFee. It fails
+// when the base fee plus the tip already exceeds maxFee.
+func Fees(baseFee, tip *big.Int, bufferBps uint64, maxFee *big.Int) (feeCap, tipCap *big.Int, err error) {
+	tipCap = new(big.Int).Mul(tip, new(big.Int).SetUint64(10_000+bufferBps))
+	tipCap.Div(tipCap, big.NewInt(10_000))
+	if floor := new(big.Int).Add(baseFee, tipCap); floor.Cmp(maxFee) > 0 {
+		return nil, nil, fmt.Errorf("base fee %s + tip %s wei above max fee per gas %s", baseFee, tipCap, maxFee)
+	}
+	feeCap = new(big.Int).Mul(baseFee, big.NewInt(2))
+	feeCap.Add(feeCap, tipCap)
+	if feeCap.Cmp(maxFee) > 0 {
+		feeCap = new(big.Int).Set(maxFee)
+	}
+	return feeCap, tipCap, nil
+}
+
+func last(txs []*types.Transaction) *types.Transaction {
+	if len(txs) == 0 {
+		return nil
+	}
+	return txs[len(txs)-1]
+}
+
+func hashes(txs []*types.Transaction) []common.Hash {
+	out := make([]common.Hash, len(txs))
+	for i, tx := range txs {
+		out[i] = tx.Hash()
+	}
+	return out
+}
+
+func sleep(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}

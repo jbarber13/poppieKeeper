@@ -378,6 +378,10 @@ func TestRealityIssuerUnexecutedAndDividend(t *testing.T) {
 	require.True(t, v["rAAPL"].Pass)
 	require.Equal(t, []string{AlertDividendOverBreak}, codes(v["rAAPL"].Alerts))
 	require.Equal(t, decide.Warn, decide.ClassOf(AlertDividendOverBreak))
+	// Once per dividend, not every cycle; a second dividend still warns.
+	require.Empty(t, e.run(px, "rAAPL")["rAAPL"].Alerts)
+	e.st.Calendar = append(e.st.Calendar, state.CalendarEvent{Ticker: "AAPL", Type: state.Dividend, ExDate: eff.Add(14 * time.Hour), Amount: 95})
+	require.Equal(t, []string{AlertDividendOverBreak}, codes(e.run(px, "rAAPL")["rAAPL"].Alerts))
 }
 
 // Delisted (RE-18, RE-20): stop pricing and page; a relist keeps the name

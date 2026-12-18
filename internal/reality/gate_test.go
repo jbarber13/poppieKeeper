@@ -311,11 +311,12 @@ func TestRealityDividendWarnings(t *testing.T) {
 		{Ticker: "UNK", Type: state.Dividend, ExDate: now.Add(time.Hour)},
 		{Ticker: "SPL", Type: state.Split, ExDate: now.Add(time.Hour), Ratio: 0.1},
 	}
-	warn := func(tk string) []string {
+	warn := func(tk string) []DividendWarning {
 		return DividendWarnings(cal, tk, now, 24*time.Hour, 100, 2000)
 	}
 	require.Empty(t, warn("AAPL"), "26 bps < 2000")
 	require.Len(t, warn("BIG"), 1, "3000 bps > 2000")
+	require.Equal(t, cal[1].Key()+"|30", warn("BIG")[0].Key)
 	require.Len(t, warn("RAT"), 1, "ratio 1.5: 3333 bps")
 	require.Empty(t, warn("FAR"), "outside the lookahead")
 	require.Empty(t, warn("UNK"), "amount unknown")

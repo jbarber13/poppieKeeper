@@ -106,7 +106,7 @@ func TestValidationRules(t *testing.T) {
 		{"reality prune", func(p *Profile) { p.Reality.PruneAfter = p.Reality.ExecutionWindow }, "prune_after must exceed"},
 		{"reality ratio", func(p *Profile) { p.Reality.RatioTolerance = 0 }, "ratio_tolerance"},
 		{"reality lookahead", func(p *Profile) { p.Reality.Lookahead.Duration = -time.Hour }, "lookahead must not be negative"},
-		{"reality scan", func(p *Profile) { p.Reality.LogChunkBlocks = 0 }, "log_chunk_blocks"},
+		{"follower range", func(p *Profile) { p.Follower.MaxRangeBlocks = 0 }, "follower.max_range_blocks"},
 	}
 	for _, c := range cases {
 		p, err := Load("arbitrum-c")

@@ -1,0 +1,180 @@
+package chain
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/types"
+
+	"github.com/oku-trade/poppie/internal/issuer"
+	"github.com/oku-trade/poppie/internal/profile"
+	"github.com/oku-trade/poppie/internal/state"
+)
+
+// FollowInterval is the follower's poll period.
+const FollowInterval = 2 * time.Second
+
+// ErrReorg is returned by Run when the cursor block's hash changed.
+var ErrReorg = errors.New("reorg: cursor block hash changed")
+
+// Batch is one step of the follower. A log batch covers blocks From..Block
+// (inclusive); Block carries the hash the next poll checks. Reorg reports
+// that the block in Block is no longer canonical (the follower has stopped).
+// Err reports a failed poll (the follower retries).
+type Batch struct {
+	From  uint64
+	Block issuer.Block
+	Logs  []types.Log
+	Reorg bool
+	Err   error
+}
+
+// Follower follows the oracle's and issuers' logs up to the safe block.
+type Follower struct {
+	c        *Client
+	addrs    []common.Address
+	topics   []common.Hash
+	start    uint64
+	lookback uint64
+	rng      uint64
+	poll     time.Duration
+}
+
+// NewFollower follows every filter (the union of addresses and topics in one
+// eth_getLogs; consumers check the emitter).
+func NewFollower(c *Client, p *profile.Profile, filters ...issuer.Filter) *Follower {
+	f := &Follower{c: c, start: p.Follower.StartBlock, lookback: p.Follower.InitialLookbackBlocks,
+		rng: p.Follower.MaxRangeBlocks, poll: FollowInterval}
+	seenA, seenT := map[common.Address]bool{}, map[common.Hash]bool{}
+	for _, fl := range filters {
+		for _, a := range fl.Addresses {
+			if !seenA[a] {
+				seenA[a] = true
+				f.addrs = append(f.addrs, a)
+			}
+		}
+		for _, t := range fl.Topics {
+			if !seenT[t] {
+				seenT[t] = true
+				f.topics = append(f.topics, t)
+			}
+		}
+	}
+	return f
+}
+
+// Run sends batches from cursor (exclusive) until ctx ends (ctx.Err()) or
+// the cursor block is reorged out (ErrReorg, after a Reorg batch). A zero
+// cursor starts at the profile's start block, or the safe block minus the
+// initial lookback.
+func (f *Follower) Run(ctx context.Context, cursor state.Cursor, out chan<- Batch) error {
+	cur := cursor
+	for {
+		b, more, err := f.step(ctx, cur)
+		if errors.Is(err, ErrReorg) {
+			if serr := send(ctx, out, Batch{Block: issuer.Block{Number: cur.Number, Hash: cur.Hash}, Reorg: true}); serr != nil {
+				return serr
+			}
+			return ErrReorg
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		switch {
+		case err != nil:
+			b = &Batch{Err: err}
+		case b != nil:
+			cur = state.Cursor{Number: b.Block.Number, Hash: b.Block.Hash}
+		}
+		if b != nil {
+			if err := send(ctx, out, *b); err != nil {
+				return err
+			}
+		}
+		if more {
+			continue
+		}
+		if err := sleep(ctx, f.poll); err != nil {
+			return err
+		}
+	}
+}
+
+func send(ctx context.Context, out chan<- Batch, b Batch) error {
+	select {
+	case out <- b:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// step covers at most one range past cur. more is true when the safe block
+// is not reached yet (or the range was just narrowed).
+func (f *Follower) step(ctx context.Context, cur state.Cursor) (b *Batch, more bool, err error) {
+	from := cur.Number + 1
+	if cur.Hash != (common.Hash{}) {
+		blk, err := f.c.BlockAt(ctx, cur.Number)
+		if err != nil {
+			return nil, false, err
+		}
+		if blk.Hash != cur.Hash {
+			return nil, false, ErrReorg
+		}
+	}
+	safe, err := f.c.Safe(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	if cur == (state.Cursor{}) {
+		from = f.start
+		if from == 0 && safe.Number > f.lookback {
+			from = safe.Number - f.lookback
+		}
+	}
+	if from > safe.Number {
+		return nil, false, nil
+	}
+	to := min(from+f.rng-1, safe.Number)
+	end, err := f.c.BlockAt(ctx, to)
+	if err != nil {
+		return nil, false, err
+	}
+	logs, err := f.c.Logs(ctx, from, to, f.addrs, f.topics)
+	if err != nil {
+		if rangeLimited(err) && f.rng > 1 {
+			f.rng /= 2
+			return nil, true, nil
+		}
+		return nil, false, err
+	}
+	// The range end must not have changed while the logs were read.
+	if again, err := f.c.BlockAt(ctx, to); err != nil || again.Hash != end.Hash {
+		return nil, true, err
+	}
+	kept := logs[:0]
+	for _, l := range logs {
+		if !l.Removed {
+			kept = append(kept, l)
+		}
+	}
+	return &Batch{From: from, Block: end, Logs: kept}, to < safe.Number, nil
+}
+
+// rangeLimited reports an eth_getLogs error that asks for a narrower range
+// or fewer results (not a rate limit).
+func rangeLimited(err error) bool {
+	m := strings.ToLower(err.Error())
+	if strings.Contains(m, "rate limit") || strings.Contains(m, "429") {
+		return false
+	}
+	for _, s := range []string{"range", "exceed", "more than", "too many", "too large", "response size"} {
+		if strings.Contains(m, s) {
+			return true
+		}
+	}
+	return false
+}

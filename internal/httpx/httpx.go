@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"syscall"
 	"time"
@@ -27,13 +28,22 @@ type Error struct {
 func (e *Error) Error() string { return e.Label + ": " + e.Cause }
 
 // Transport is the redacting http.RoundTripper: any error from Base is replaced
-// by an *Error naming Label.
+// by an *Error naming Label. With Target set, every request is sent to Target
+// instead of its own URL, so a client can be built on a placeholder URL and
+// the real one (which may carry a key) never reaches an error the client or
+// net/http formats.
 type Transport struct {
-	Label string
-	Base  http.RoundTripper
+	Label  string
+	Base   http.RoundTripper
+	Target *url.URL
 }
 
 func (t *Transport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if t.Target != nil {
+		r = r.Clone(r.Context())
+		r.URL = t.Target
+		r.Host = ""
+	}
 	resp, err := t.Base.RoundTrip(r)
 	if err != nil {
 		return nil, redact(t.Label, err)

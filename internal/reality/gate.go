@@ -328,8 +328,8 @@ func ExDateOpen(exDate time.Time) time.Time {
 // DividendWarnings lists calendar dividends for ticker with an ex-date in
 // [now-24h, now+lookahead] whose expected drop (Amount/equity, else
 // 1 - 1/Ratio) exceeds the per-push breaker.
-func DividendWarnings(cal []state.CalendarEvent, ticker string, now time.Time, lookahead time.Duration, equity float64, breakerBps uint64) []string {
-	var out []string
+func DividendWarnings(cal []state.CalendarEvent, ticker string, now time.Time, lookahead time.Duration, equity float64, breakerBps uint64) []DividendWarning {
+	var out []DividendWarning
 	for _, e := range state.CalendarBetween(cal, ticker, now.Add(-24*time.Hour), now.Add(lookahead)) {
 		if e.Type != state.Dividend {
 			continue
@@ -344,8 +344,15 @@ func DividendWarnings(cal []state.CalendarEvent, ticker string, now time.Time, l
 			continue
 		}
 		if bps := drop * 10_000; bps > float64(breakerBps) {
-			out = append(out, fmt.Sprintf("%s dividend ex %s: expected drop %.0f bps > breaker %d bps", ticker, e.ExDate.Format("2006-01-02"), bps, breakerBps))
+			out = append(out, DividendWarning{Key: fmt.Sprintf("%s|%g", e.Key(), e.Amount), Detail: fmt.Sprintf("%s dividend ex %s: expected drop %.0f bps > breaker %d bps", ticker, e.ExDate.Format("2006-01-02"), bps, breakerBps)})
 		}
 	}
 	return out
+}
+
+// DividendWarning is one dividend whose expected drop exceeds the breaker;
+// Key identifies the entry (calendar key and amount).
+type DividendWarning struct {
+	Key    string
+	Detail string
 }

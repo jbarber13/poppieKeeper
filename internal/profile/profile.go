@@ -46,6 +46,7 @@ type Profile struct {
 	Cadence           Duration    `json:"cadence"`
 	Keeper            Keeper      `json:"keeper"`
 	Sender            Sender      `json:"sender"`
+	Follower          Follower    `json:"follower"`
 	DataStreams       DataStreams `json:"data_streams"`
 	StockGate         StockGate   `json:"stock_gate"`
 	Reality           Reality     `json:"reality"`
@@ -79,6 +80,20 @@ type Sender struct {
 	MaxBatch          int      `json:"max_batch"`
 	ConfirmTimeout    Duration `json:"confirm_timeout"`
 	SignTimeout       Duration `json:"sign_timeout"`
+}
+
+// Follower holds the chain view: how deep a block must be before the keeper
+// reads at it or follows its logs, and where log following starts.
+type Follower struct {
+	// PinDepth: reads and logs stop at head minus this many blocks.
+	PinDepth uint64 `json:"pin_depth"`
+	// StartBlock: where following starts with no cursor (0: the safe block
+	// minus InitialLookbackBlocks).
+	StartBlock            uint64 `json:"start_block"`
+	InitialLookbackBlocks uint64 `json:"initial_lookback_blocks"`
+	// MaxRangeBlocks is the widest eth_getLogs range tried; it halves on a
+	// range-limit error.
+	MaxRangeBlocks uint64 `json:"max_range_blocks"`
 }
 
 // DataStreams holds the Data Streams input checks.
@@ -118,21 +133,17 @@ type StockSession struct {
 
 // Reality is the Reality deployment and its gate configuration.
 type Reality struct {
-	Registry       common.Address `json:"registry"`
-	Beacon         common.Address `json:"beacon"`
-	Implementation common.Address `json:"implementation"`
-	// StartBlock: where an empty book starts (0: head minus InitialLookbackBlocks).
-	StartBlock            uint64   `json:"start_block"`
-	InitialLookbackBlocks uint64   `json:"initial_lookback_blocks"`
-	LogChunkBlocks        uint64   `json:"log_chunk_blocks"`
-	Lookahead             Duration `json:"lookahead"`
-	DividendLookahead     Duration `json:"dividend_lookahead"`
-	PendingGrace          Duration `json:"pending_grace"`
-	RegimeGrace           Duration `json:"regime_grace"`
-	RatioTolerance        float64  `json:"ratio_tolerance"`
-	CalendarWindow        Duration `json:"calendar_window"`
-	ExecutionWindow       Duration `json:"execution_window"`
-	PruneAfter            Duration `json:"prune_after"`
+	Registry          common.Address `json:"registry"`
+	Beacon            common.Address `json:"beacon"`
+	Implementation    common.Address `json:"implementation"`
+	Lookahead         Duration       `json:"lookahead"`
+	DividendLookahead Duration       `json:"dividend_lookahead"`
+	PendingGrace      Duration       `json:"pending_grace"`
+	RegimeGrace       Duration       `json:"regime_grace"`
+	RatioTolerance    float64        `json:"ratio_tolerance"`
+	CalendarWindow    Duration       `json:"calendar_window"`
+	ExecutionWindow   Duration       `json:"execution_window"`
+	PruneAfter        Duration       `json:"prune_after"`
 }
 
 // D21 holds the emergency asset freeze limits.
@@ -293,6 +304,9 @@ func (p *Profile) Validate() error {
 			bad("%s must be at least 1", f)
 		}
 	}
+	if p.Follower.InitialLookbackBlocks == 0 || p.Follower.MaxRangeBlocks == 0 {
+		bad("follower.initial_lookback_blocks and follower.max_range_blocks must be positive")
+	}
 	if p.Sender.MaxGasLimit == 0 {
 		bad("sender.max_gas_limit must be positive")
 	}
@@ -403,9 +417,6 @@ func (r Reality) validate() []error {
 	}
 	if !(r.RatioTolerance > 0 && r.RatioTolerance < 1) {
 		errs = append(errs, fmt.Errorf("reality.ratio_tolerance must be a fraction in (0, 1)"))
-	}
-	if r.InitialLookbackBlocks == 0 || r.LogChunkBlocks == 0 {
-		errs = append(errs, fmt.Errorf("reality.initial_lookback_blocks and reality.log_chunk_blocks must be positive"))
 	}
 	return errs
 }

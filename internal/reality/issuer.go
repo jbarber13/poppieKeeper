@@ -208,10 +208,10 @@ func (x *Issuer) Gate(in issuer.GateInput) issuer.Verdict {
 	for _, d := range DuplicateOpen(x.cfg, actions, in.Now) {
 		once("duplicate_open:"+d.ID.Hex(), AlertDuplicateOpen, d.String())
 	}
-	// Dividends never touch the multiplier: warn ahead of a drop the breaker would block.
+	// Dividends never touch the multiplier: warn once ahead of a drop the breaker would block.
 	if in.Equity != nil {
 		for _, w := range DividendWarnings(in.State.Calendar, a.Ticker, in.Now, x.cfg.DividendLookahead, toFloat(in.Equity), in.BreakerBps) {
-			v.Alerts = append(v.Alerts, issuer.Alert{Code: AlertDividendOverBreak, Asset: a.Label, Detail: w})
+			once("dividend:"+w.Key, AlertDividendOverBreak, w.Detail)
 		}
 	}
 	name := in.State.Names[a.Label]
