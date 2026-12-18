@@ -94,6 +94,11 @@ func (x *Issuer) Apply(st *state.State, logs []types.Log, to issuer.Block) []iss
 			out = append(out, issuer.Alert{Code: CodeLogUndecodable, Asset: l.Address.Hex(), Detail: err.Error()})
 			continue
 		}
+		if why := x.beaconHistory(st, ev); why != "" {
+			out = append(out, issuer.Alert{Code: CodeBeaconUpgraded, Asset: l.Address.Hex(),
+				Detail: fmt.Sprintf("beacon upgraded to %s at block %d (tx %s); %s", ev.New.Hex(), ev.Block, ev.Tx.Hex(), why)})
+			continue
+		}
 		evs = append(evs, ev)
 	}
 	for _, n := range b.Apply(evs) {
@@ -108,6 +113,22 @@ func (x *Issuer) Apply(st *state.State, logs []types.Log, to issuer.Block) []iss
 	}
 	b.Prune(to.Time, x.cfg.PruneAfter)
 	return out
+}
+
+// beaconHistory says why a beacon upgrade does not trip, or "" if it does:
+// an upgrade to the reviewed implementation, or one before state init (a
+// fresh bootstrap replaying history; the live implementation check covers
+// the present). A log without a block time is treated as live.
+func (x *Issuer) beaconHistory(st *state.State, ev Event) string {
+	switch {
+	case ev.Type != EventBeaconUpgraded:
+		return ""
+	case ev.New == x.dep.Implementation:
+		return "the reviewed implementation, not a trip"
+	case !ev.Time.IsZero() && !st.Init.At.IsZero() && ev.Time.Before(st.Init.At):
+		return "before state init, not a trip (the live implementation is checked every cycle)"
+	}
+	return ""
 }
 
 func (x *Issuer) emits(t EventType, emitter common.Address) bool {

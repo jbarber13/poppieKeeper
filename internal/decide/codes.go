@@ -64,6 +64,7 @@ var codes = map[string]Class{
 	"reality_relisted":                 Page,
 	"registry_actions_net_zero":        Info,
 	"reality_registry_initialised":     Info,
+	"reality_beacon_upgraded":          Info,
 	"dividend_exceeds_breaker":         Warn,
 	"registry_action_executed_unseen":  Warn,
 	"registry_action_unexecuted":       Page,

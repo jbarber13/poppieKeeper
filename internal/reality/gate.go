@@ -33,6 +33,7 @@ const (
 	CodeNotScaledUI        = "reality_not_erc8056"
 	CodeRegistryReplaced   = "reality_registry_replaced"
 	CodeBeaconChanged      = "reality_beacon_changed"
+	CodeBeaconUpgraded     = "reality_beacon_upgraded" // info: an upgrade that does not trip
 	CodeRegistryIncomplete = "reality_registry_incomplete"
 	CodeLogUndecodable     = "reality_log_undecodable"
 	CodeDelisted           = "reality_delisted"

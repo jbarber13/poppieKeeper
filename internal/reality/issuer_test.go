@@ -280,21 +280,55 @@ func TestRealityIssuerHalts(t *testing.T) {
 		require.Equal(t, CodeBeaconChanged, v[l].Code)
 	}
 
-	// Beacon Upgraded event: tripped until an operator clears it, even if
-	// the implementation is back.
+	// Beacon Upgraded to an unreviewed implementation: tripped until an
+	// operator clears it, even once the live implementation is the reviewed
+	// one again (A -> B -> A).
 	e = newEnv(t)
 	e.run(px, "rSOXX", "rAAPL")
 	e.logs = append(e.logs, types.Log{Address: beacon, BlockNumber: e.block - 1,
-		Topics: []common.Hash{TopicUpgraded, common.BytesToHash(e.p.Reality.Implementation.Bytes())}})
+		Topics: []common.Hash{TopicUpgraded, common.BytesToHash(common.HexToAddress("0xbad").Bytes())}})
 	v = e.run(px, "rSOXX", "rAAPL")
 	require.Equal(t, CodeBeaconChanged, v["rAAPL"].Code)
 	require.Contains(t, codes(e.alerts), string(NoticeTrip))
+	e.logs = append(e.logs, types.Log{Address: beacon, BlockNumber: e.block - 1,
+		Topics: []common.Hash{TopicUpgraded, common.BytesToHash(e.p.Reality.Implementation.Bytes())}})
 	v = e.run(px, "rSOXX", "rAAPL")
 	require.Equal(t, CodeBeaconChanged, v["rAAPL"].Code, "persisted")
 	require.Empty(t, state.ApplyOps(e.st, nil, nil))
 	state.ApplyOps(e.st, []state.Entry{{Op: state.Op{Op: state.OpClearTrip, Args: map[string]string{"token": "beacon"}, Operator: "o", Reason: "r"}, End: 1}}, nil)
 	v = e.run(px, "rSOXX", "rAAPL")
 	require.True(t, v["rAAPL"].Pass, v["rAAPL"].Detail)
+
+	// Upgraded to the reviewed implementation: logged, no trip.
+	e = newEnv(t)
+	e.run(px, "rSOXX", "rAAPL")
+	e.logs = append(e.logs, types.Log{Address: beacon, BlockNumber: e.block - 1,
+		Topics: []common.Hash{TopicUpgraded, common.BytesToHash(e.p.Reality.Implementation.Bytes())}})
+	v = e.run(px, "rSOXX", "rAAPL")
+	require.True(t, v["rAAPL"].Pass, v["rAAPL"].Detail)
+	require.Equal(t, []string{CodeBeaconUpgraded}, codes(e.alerts))
+
+	// Upgraded to an unreviewed implementation before state init (a fresh
+	// bootstrap replaying history): logged, no trip. After init it trips.
+	for _, c := range []struct {
+		name string
+		at   time.Duration // log time relative to init
+		trip bool
+	}{{"before init", -time.Hour, false}, {"after init", time.Second, true}} {
+		e = newEnv(t)
+		e.st.Init.At = e.now.Add(-24 * time.Hour)
+		e.run(px, "rSOXX", "rAAPL")
+		e.logs = append(e.logs, types.Log{Address: beacon, BlockNumber: e.block - 1,
+			BlockTimestamp: uint64(e.st.Init.At.Add(c.at).Unix()),
+			Topics:         []common.Hash{TopicUpgraded, common.BytesToHash(common.HexToAddress("0xbad").Bytes())}})
+		v = e.run(px, "rSOXX", "rAAPL")
+		if c.trip {
+			require.Equal(t, CodeBeaconChanged, v["rAAPL"].Code, c.name)
+		} else {
+			require.True(t, v["rAAPL"].Pass, c.name+": "+v["rAAPL"].Detail)
+			require.Equal(t, []string{CodeBeaconUpgraded}, codes(e.alerts), c.name)
+		}
+	}
 
 	// Registry replaced on one token: that token only.
 	e = newEnv(t)

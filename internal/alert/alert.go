@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -59,22 +60,34 @@ func NewRouter(log *slog.Logger, profile string, discord *Discord) *Router {
 	return &Router{log: log, profile: profile, discord: discord}
 }
 
-// Route routes one event alert (D21, follower, operator log). Its dedupe
-// mark lives in st.Alerts until the reminder passes. It reports whether the
-// alert was sent to the pager.
+// Route routes one event alert (D21, follower, operator log), paged as its
+// own message. Its dedupe mark lives in st.Alerts until the reminder passes.
+// It reports whether the alert was sent to the pager.
 func (r *Router) Route(st *state.State, a Alert, now time.Time) bool {
-	return r.route(st, "event|"+a.Code+"|"+a.subject(), a, now)
+	page := r.route(st, "event|"+a.Code+"|"+a.subject(), a, now)
+	if page && r.discord != nil {
+		r.discord.Send(r.message(a))
+	}
+	return page
 }
 
-// Cycle routes one push cycle's alerts, then forgets the marks of cycle
-// alerts this cycle did not raise: a condition that cleared and comes back
-// pages again.
+// Cycle routes one push cycle's alerts, paging them as one grouped message,
+// then forgets the marks of cycle alerts this cycle did not raise: a
+// condition that cleared and comes back pages again.
 func (r *Router) Cycle(st *state.State, alerts []Alert, now time.Time) {
 	raised := map[string]bool{}
+	var paged []Alert
 	for _, a := range alerts {
 		k := "cycle|" + a.Code + "|" + a.subject()
 		raised[k] = true
-		r.route(st, k, a, now)
+		if r.route(st, k, a, now) {
+			paged = append(paged, a)
+		}
+	}
+	if r.discord != nil {
+		for _, m := range r.grouped(paged) {
+			r.discord.Send(m)
+		}
 	}
 	for k := range st.Alerts {
 		if strings.HasPrefix(k, "cycle|") && !raised[k] {
@@ -119,10 +132,68 @@ func (r *Router) route(st *state.State, key string, a Alert, now time.Time) bool
 		attrs = append(attrs, slog.String("tx_hash", a.Tx.Hex()))
 	}
 	r.log.LogAttrs(context.Background(), level, "alert", attrs...)
-	if page && r.discord != nil {
-		r.discord.Send(r.message(a))
-	}
 	return page
+}
+
+// maxMessage keeps a message under Discord's 2000-character limit.
+const maxMessage = 1900
+
+func clip(s string) string {
+	if len(s) > maxMessage {
+		return s[:maxMessage] + "…"
+	}
+	return s
+}
+
+// grouped renders a cycle's pages: one alert as message renders it; more as
+// one message (split only past the length limit) with a line per code
+// listing its assets and the first reason.
+func (r *Router) grouped(alerts []Alert) []string {
+	switch len(alerts) {
+	case 0:
+		return nil
+	case 1:
+		return []string{r.message(alerts[0])}
+	}
+	var codes []string
+	by := map[string][]Alert{}
+	for _, a := range alerts {
+		if _, ok := by[a.Code]; !ok {
+			codes = append(codes, a.Code)
+		}
+		by[a.Code] = append(by[a.Code], a)
+	}
+	lines := []string{fmt.Sprintf("**%d pages** [%s]", len(alerts), r.profile)}
+	for _, c := range codes {
+		as := by[c]
+		var names []string
+		same := true
+		for _, a := range as {
+			names = append(names, a.subject())
+			same = same && a.Detail == as[0].Detail
+		}
+		line := fmt.Sprintf("**%s** (%d): %s", c, len(as), strings.Join(names, ", "))
+		if d := as[0].Detail; d != "" {
+			if !same {
+				d = "e.g. " + d
+			}
+			line += "\n  " + d
+		}
+		lines = append(lines, clip(line))
+	}
+	var out []string
+	cur := ""
+	for _, l := range lines {
+		if cur != "" && len(cur)+1+len(l) > maxMessage {
+			out = append(out, cur)
+			cur = ""
+		}
+		if cur != "" {
+			cur += "\n"
+		}
+		cur += l
+	}
+	return append(out, cur)
 }
 
 func (r *Router) message(a Alert) string {
@@ -143,11 +214,7 @@ func (r *Router) message(a Alert) string {
 	if a.Block != 0 {
 		fmt.Fprintf(&b, " block %d", a.Block)
 	}
-	s := b.String()
-	if len(s) > 1900 { // Discord's content limit is 2000
-		s = s[:1900] + "…"
-	}
-	return s
+	return clip(b.String())
 }
 
 // QueueSize bounds the Discord queue.
@@ -155,7 +222,7 @@ const QueueSize = 64
 
 // Discord posts messages to a webhook from its own goroutine. Send never
 // blocks: a full queue drops its oldest message. A failed post is logged
-// and retried when the next message arrives.
+// and retried after Discord's Retry-After (rate limit) or a backoff.
 type Discord struct {
 	url     string
 	hc      *httpx.Client
@@ -165,6 +232,8 @@ type Discord struct {
 	seq     uint64
 	dropped int
 	wake    chan struct{}
+	// Retry backoff bounds for failed posts without a Retry-After.
+	minBackoff, maxBackoff time.Duration
 }
 
 type item struct {
@@ -174,7 +243,8 @@ type item struct {
 
 // NewDiscord returns a webhook sender; call Run to deliver.
 func NewDiscord(url string, log *slog.Logger) *Discord {
-	return &Discord{url: url, hc: httpx.New("discord", 10*time.Second, 1), log: log, wake: make(chan struct{}, 1)}
+	return &Discord{url: url, hc: httpx.New("discord", 10*time.Second, 1), log: log, wake: make(chan struct{}, 1),
+		minBackoff: 2 * time.Second, maxBackoff: time.Minute}
 }
 
 // Send queues msg.
@@ -196,6 +266,7 @@ func (d *Discord) Send(msg string) {
 
 // Run delivers queued messages until ctx ends.
 func (d *Discord) Run(ctx context.Context) {
+	backoff := d.minBackoff
 	for {
 		select {
 		case <-ctx.Done():
@@ -210,10 +281,18 @@ func (d *Discord) Run(ctx context.Context) {
 			}
 			it := d.q[0]
 			d.mu.Unlock()
-			if err := d.post(ctx, it.msg); err != nil {
-				d.log.Warn("discord webhook failed; retrying on the next alert", "event", "discord_failed", "error", err.Error())
-				break
+			if wait, err := d.post(ctx, it.msg); err != nil {
+				wait = max(wait, backoff)
+				backoff = min(2*backoff, d.maxBackoff)
+				d.log.Warn("discord webhook failed; retrying", "event", "discord_failed", "error", err.Error(), "retry_in", wait.String())
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(wait):
+				}
+				continue
 			}
+			backoff = d.minBackoff
 			d.mu.Lock()
 			if len(d.q) > 0 && d.q[0].seq == it.seq {
 				d.q = d.q[1:]
@@ -223,23 +302,30 @@ func (d *Discord) Run(ctx context.Context) {
 	}
 }
 
-func (d *Discord) post(ctx context.Context, msg string) error {
+// post sends one message. On HTTP 429 it returns Discord's Retry-After.
+func (d *Discord) post(ctx context.Context, msg string) (time.Duration, error) {
 	body, err := json.Marshal(map[string]any{"content": msg, "allowed_mentions": map[string]any{"parse": []string{}}})
 	if err != nil {
-		return err
+		return 0, err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, d.url, bytes.NewReader(body))
 	if err != nil {
-		return fmt.Errorf("discord: bad webhook URL")
+		return 0, fmt.Errorf("discord: bad webhook URL")
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := d.hc.Do(req)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return fmt.Errorf("discord: HTTP %d", resp.StatusCode)
+		var wait time.Duration
+		if resp.StatusCode == http.StatusTooManyRequests {
+			if s, err := strconv.ParseFloat(resp.Header.Get("Retry-After"), 64); err == nil && s > 0 {
+				wait = min(time.Duration(s*float64(time.Second)), 10*time.Minute)
+			}
+		}
+		return wait, fmt.Errorf("discord: HTTP %d", resp.StatusCode)
 	}
-	return nil
+	return 0, nil
 }

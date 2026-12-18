@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -120,10 +121,11 @@ func (l *lockedBuf) Write(p []byte) (int, error) {
 func (l *lockedBuf) String() string { l.mu.Lock(); defer l.mu.Unlock(); return l.b.String() }
 
 type hook struct {
-	mu   sync.Mutex
-	got  []string
-	fail bool
-	srv  *httptest.Server
+	mu      sync.Mutex
+	got     []string
+	fail    bool
+	limited int // answer this many posts with 429 and a Retry-After
+	srv     *httptest.Server
 }
 
 func newHook(t *testing.T) *hook {
@@ -135,6 +137,12 @@ func newHook(t *testing.T) *hook {
 		defer h.mu.Unlock()
 		if h.fail {
 			http.Error(w, "down", http.StatusInternalServerError)
+			return
+		}
+		if h.limited > 0 {
+			h.limited--
+			w.Header().Set("Retry-After", "0.05")
+			http.Error(w, "slow down", http.StatusTooManyRequests)
 			return
 		}
 		h.got = append(h.got, m.Content)
@@ -170,24 +178,91 @@ func TestDiscordOneMessagePerPage(t *testing.T) {
 	require.Equal(t, "**state_conflict** [arbitrum-c]\ngeneration", m[1])
 }
 
-// A failed post is retried when the next alert arrives, in order.
-func TestDiscordRetriesOnNextAlert(t *testing.T) {
+// A failed post is retried on its own (backoff), in order, without waiting
+// for another alert.
+func TestDiscordRetriesFailedPost(t *testing.T) {
 	h := newHook(t)
 	var logs lockedBuf
-	d := NewDiscord(h.srv.URL, slog.New(slog.NewJSONHandler(&logs, nil)))
+	d := NewDiscord(h.srv.URL+"/api/webhooks/1/secret", slog.New(slog.NewJSONHandler(&logs, nil)))
+	d.minBackoff, d.maxBackoff = 20*time.Millisecond, 50*time.Millisecond
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go d.Run(ctx)
 	h.setFail(true)
 	d.Send("one")
+	d.Send("two")
 	require.Eventually(t, func() bool { return strings.Contains(logs.String(), "discord_failed") }, 5*time.Second, 10*time.Millisecond)
 	require.NotContains(t, logs.String(), "secret")
 	h.setFail(false)
-	time.Sleep(100 * time.Millisecond)
-	require.Empty(t, h.messages(), "not retried before the next alert")
-	d.Send("two")
 	require.Eventually(t, func() bool { return len(h.messages()) == 2 }, 5*time.Second, 10*time.Millisecond)
 	require.Equal(t, []string{"one", "two"}, h.messages())
+}
+
+// HTTP 429 waits for Discord's Retry-After, not the (longer) backoff.
+func TestDiscordHonoursRetryAfter(t *testing.T) {
+	h := newHook(t)
+	h.mu.Lock()
+	h.limited = 2
+	h.mu.Unlock()
+	var logs lockedBuf
+	d := NewDiscord(h.srv.URL, slog.New(slog.NewJSONHandler(&logs, nil)))
+	d.minBackoff = 0
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go d.Run(ctx)
+	d.Send("one")
+	require.Eventually(t, func() bool { return len(h.messages()) == 1 }, 5*time.Second, 10*time.Millisecond)
+	require.Contains(t, logs.String(), `"retry_in":"50ms"`)
+}
+
+// A cycle's pages go out as one message grouped by code; a single page
+// keeps the one-alert format; event alerts stay one message each.
+func TestCyclePagesAreGrouped(t *testing.T) {
+	h := newHook(t)
+	d := NewDiscord(h.srv.URL, slog.New(slog.DiscardHandler))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go d.Run(ctx)
+	r, _ := newRouter(d)
+	st := state.New("arbitrum-c", state.Init{})
+	var alerts []Alert
+	for i := range 83 {
+		alerts = append(alerts, Alert{Code: "reality_beacon_changed", Asset: fmt.Sprintf("r%02d", i), Detail: "beacon upgraded"})
+	}
+	alerts = append(alerts,
+		Alert{Code: "zero_mid", Asset: "rAAPL", Detail: "mid 0"},
+		Alert{Code: "zero_mid", Asset: "rSPY", Detail: "mid 0 again"},
+		Alert{Code: "guard_skip", Asset: "rTSLA"}) // warn: not paged
+	r.Cycle(st, alerts, t0)
+	require.Eventually(t, func() bool { return len(h.messages()) == 1 }, 5*time.Second, 10*time.Millisecond)
+	m := h.messages()[0]
+	require.LessOrEqual(t, len(m), maxMessage)
+	require.True(t, strings.HasPrefix(m, "**85 pages** [arbitrum-c]\n**reality_beacon_changed** (83): r00, r01,"), m)
+	require.Contains(t, m, "r82\n  beacon upgraded\n**zero_mid** (2): rAAPL, rSPY\n  e.g. mid 0")
+	require.NotContains(t, m, "rTSLA")
+
+	st = state.New("arbitrum-c", state.Init{})
+	r.Cycle(st, []Alert{{Code: "zero_mid", Asset: "rAAPL", Detail: "mid 0"}}, t0)
+	r.Route(st, Alert{Code: "state_conflict", Detail: "generation"}, t0)
+	require.Eventually(t, func() bool { return len(h.messages()) == 3 }, 5*time.Second, 10*time.Millisecond)
+	require.Equal(t, []string{"**zero_mid** [arbitrum-c] rAAPL\nmid 0", "**state_conflict** [arbitrum-c]\ngeneration"}, h.messages()[1:])
+}
+
+// Pages past the length limit split into several messages, none lost.
+func TestGroupedSplitsLongMessages(t *testing.T) {
+	r, _ := newRouter(nil)
+	var alerts []Alert
+	for i := range 40 {
+		alerts = append(alerts, Alert{Code: fmt.Sprintf("code_%02d", i), Asset: "rAAPL", Detail: strings.Repeat("x", 100)})
+	}
+	ms := r.grouped(alerts)
+	require.Greater(t, len(ms), 1)
+	n := 0
+	for _, m := range ms {
+		require.LessOrEqual(t, len(m), maxMessage)
+		n += strings.Count(m, "**code_")
+	}
+	require.Equal(t, 40, n)
 }
 
 // Send never blocks: with no deliverer the queue keeps the newest
