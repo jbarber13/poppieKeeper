@@ -1,0 +1,812 @@
+{
+  "version": "1.0",
+  "chainId": "56",
+  "createdAt": 1783915171057,
+  "meta": {
+    "name": "Unpause 32 assets - prod",
+    "description": "adminSetPrice for 32 paused assets on prod oracle (0xAE83F1A1Ea8a4e7CbcaC3551B88E22Baea25f26D). Prices from Chainlink \u00d7 SSO multiplier.",
+    "txBuilderVersion": "1.16.5"
+  },
+  "transactions": [
+    {
+      "to": "0xAE83F1A1Ea8a4e7CbcaC3551B88E22Baea25f26D",
+      "value": "0",
+      "data": "0x870cb18a0000000000000000000000009f16e46c73b43bdb70861247d537bee4ea18f63900000000000000000000000000000000000000000000001e55a9c1be9d358000",
+      "contractMethod": {
+        "inputs": [
+          {
+            "name": "asset",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "price",
+            "type": "uint128",
+            "internalType": "uint128"
+          }
+        ],
+        "name": "adminSetPrice",
+        "payable": false
+      },
+      "contractInputsValues": {
+        "asset": "0x9f16E46c73b43BDB70861247d537bEE4eA18F639",
+        "price": "559575000000000000000"
+      }
+    },
+    {
+      "to": "0xAE83F1A1Ea8a4e7CbcaC3551B88E22Baea25f26D",
+      "value": "0",
+      "data": "0x870cb18a000000000000000000000000b034f6cb52b7f2fd5a7eeeffca6b9adcd6b9a6f60000000000000000000000000000000000000000000000620a2d5624385b73e6",
+      "contractMethod": {
+        "inputs": [
+          {
+            "name": "asset",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "price",
+            "type": "uint128",
+            "internalType": "uint128"
+          }
+        ],
+        "name": "adminSetPrice",
+        "payable": false
+      },
+      "contractInputsValues": {
+        "asset": "0xb034f6cb52b7f2fd5a7eeeffca6b9adcd6b9a6f6",
+        "price": "1808514256251431646182"
+      }
+    },
+    {
+      "to": "0xAE83F1A1Ea8a4e7CbcaC3551B88E22Baea25f26D",
+      "value": "0",
+      "data": "0x870cb18a000000000000000000000000d5964f3fcee8d649995ab88f04b8982539c282d20000000000000000000000000000000000000000000000061a4abe0d55998000",
+      "contractMethod": {
+        "inputs": [
+          {
+            "name": "asset",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "price",
+            "type": "uint128",
+            "internalType": "uint128"
+          }
+        ],
+        "name": "adminSetPrice",
+        "payable": false
+      },
+      "contractInputsValues": {
+        "asset": "0xd5964f3fcee8D649995AB88F04b8982539c282D2",
+        "price": "112575000000000000000"
+      }
+    },
+    {
+      "to": "0xAE83F1A1Ea8a4e7CbcaC3551B88E22Baea25f26D",
+      "value": "0",
+      "data": "0x870cb18a000000000000000000000000f8589b526fdd65f7f301c605a6e04f0f1b4b3620000000000000000000000000000000000000000000000008a8a1313d9d44ce20",
+      "contractMethod": {
+        "inputs": [
+          {
+            "name": "asset",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "price",
+            "type": "uint128",
+            "internalType": "uint128"
+          }
+        ],
+        "name": "adminSetPrice",
+        "payable": false
+      },
+      "contractInputsValues": {
+        "asset": "0xf8589b526FdD65F7F301c605a6e04F0F1b4B3620",
+        "price": "159725000000000020000"
+      }
+    },
+    {
+      "to": "0xAE83F1A1Ea8a4e7CbcaC3551B88E22Baea25f26D",
+      "value": "0",
+      "data": "0x870cb18a000000000000000000000000992879cd8ce0c312d98648875b5a8d6d042cbf340000000000000000000000000000000000000000000000039ca6eae37fae8000",
+      "contractMethod": {
+        "inputs": [
+          {
+            "name": "asset",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "price",
+            "type": "uint128",
+            "internalType": "uint128"
+          }
+        ],
+        "name": "adminSetPrice",
+        "payable": false
+      },
+      "contractInputsValues": {
+        "asset": "0x992879Cd8ce0c312d98648875B5A8D6D042cbF34",
+        "price": "66628200000000000000"
+      }
+    },
+    {
+      "to": "0xAE83F1A1Ea8a4e7CbcaC3551B88E22Baea25f26D",
+      "value": "0",
+      "data": "0x870cb18a00000000000000000000000076e39171cb665a35981e744e2ceb7012f76caeac000000000000000000000000000000000000000000000004d011eb9f972e0000",
+      "contractMethod": {
+        "inputs": [
+          {
+            "name": "asset",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "price",
+            "type": "uint128",
+            "internalType": "uint128"
+          }
+        ],
+        "name": "adminSetPrice",
+        "payable": false
+      },
+      "contractInputsValues": {
+        "asset": "0x76e39171cb665a35981e744e2ceb7012f76caeac",
+        "price": "88780000000000000000"
+      }
+    },
+    {
+      "to": "0xAE83F1A1Ea8a4e7CbcaC3551B88E22Baea25f26D",
+      "value": "0",
+      "data": "0x870cb18a00000000000000000000000012b7adc48416a103f63e7e6210f62c81dfb91fd0000000000000000000000000000000000000000000000009ebb45de5e05c8000",
+      "contractMethod": {
+        "inputs": [
+          {
+            "name": "asset",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "price",
+            "type": "uint128",
+            "internalType": "uint128"
+          }
+        ],
+        "name": "adminSetPrice",
+        "payable": false
+      },
+      "contractInputsValues": {
+        "asset": "0x12b7adc48416a103f63e7e6210f62c81dfb91fd0",
+        "price": "183005000000000000000"
+      }
+    },
+    {
+      "to": "0xAE83F1A1Ea8a4e7CbcaC3551B88E22Baea25f26D",
+      "value": "0",
+      "data": "0x870cb18a000000000000000000000000091fc7778e6932d4009b087b191d1ee3bac5729a0000000000000000000000000000000000000000000000136545f3ff74c7e4f0",
+      "contractMethod": {
+        "inputs": [
+          {
+            "name": "asset",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "price",
+            "type": "uint128",
+            "internalType": "uint128"
+          }
+        ],
+        "name": "adminSetPrice",
+        "payable": false
+      },
+      "contractInputsValues": {
+        "asset": "0x091FC7778e6932d4009B087B191D1EE3bac5729A",
+        "price": "357785644450206704880"
+      }
+    },
+    {
+      "to": "0xAE83F1A1Ea8a4e7CbcaC3551B88E22Baea25f26D",
+      "value": "0",
+      "data": "0x870cb18a00000000000000000000000019601179a60f55ff6636f5d1a8b6671053bd60a80000000000000000000000000000000000000000000000060bdbeb8fef318000",
+      "contractMethod": {
+        "inputs": [
+          {
+            "name": "asset",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "price",
+            "type": "uint128",
+            "internalType": "uint128"
+          }
+        ],
+        "name": "adminSetPrice",
+        "payable": false
+      },
+      "contractInputsValues": {
+        "asset": "0x19601179a60f55ff6636f5d1a8b6671053bd60a8",
+        "price": "111535000000000000000"
+      }
+    },
+    {
+      "to": "0xAE83F1A1Ea8a4e7CbcaC3551B88E22Baea25f26D",
+      "value": "0",
+      "data": "0x870cb18a000000000000000000000000cb2a0f46f67dc4c58a316f1c008edef5c231179500000000000000000000000000000000000000000000000434156b2cebc9d8f0",
+      "contractMethod": {
+        "inputs": [
+          {
+            "name": "asset",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "price",
+            "type": "uint128",
+            "internalType": "uint128"
+          }
+        ],
+        "name": "adminSetPrice",
+        "payable": false
+      },
+      "contractInputsValues": {
+        "asset": "0xcb2a0f46f67dc4c58a316f1c008edef5c2311795",
+        "price": "77539999999999990000"
+      }
+    },
+    {
+      "to": "0xAE83F1A1Ea8a4e7CbcaC3551B88E22Baea25f26D",
+      "value": "0",
+      "data": "0x870cb18a000000000000000000000000a528caaa2f96090e379d43f90834c75df54d6e74000000000000000000000000000000000000000000000005f136b5bc1e718000",
+      "contractMethod": {
+        "inputs": [
+          {
+            "name": "asset",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "price",
+            "type": "uint128",
+            "internalType": "uint128"
+          }
+        ],
+        "name": "adminSetPrice",
+        "payable": false
+      },
+      "contractInputsValues": {
+        "asset": "0xA528CaaA2f96090e379d43F90834C75dF54D6E74",
+        "price": "109615000000000000000"
+      }
+    },
+    {
+      "to": "0xAE83F1A1Ea8a4e7CbcaC3551B88E22Baea25f26D",
+      "value": "0",
+      "data": "0x870cb18a00000000000000000000000040d8e1fbaf69173c47fa493feb50a84eec6b57ee000000000000000000000000000000000000000000000002540d0d70ef070000",
+      "contractMethod": {
+        "inputs": [
+          {
+            "name": "asset",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "price",
+            "type": "uint128",
+            "internalType": "uint128"
+          }
+        ],
+        "name": "adminSetPrice",
+        "payable": false
+      },
+      "contractInputsValues": {
+        "asset": "0x40d8e1fbaf69173c47fa493feb50a84eec6b57ee",
+        "price": "42950000000000000000"
+      }
+    },
+    {
+      "to": "0xAE83F1A1Ea8a4e7CbcaC3551B88E22Baea25f26D",
+      "value": "0",
+      "data": "0x870cb18a000000000000000000000000d7df5863a3e742f0c767768cdfcb63f09e0422f60000000000000000000000000000000000000000000000244c666b63dcdc6300",
+      "contractMethod": {
+        "inputs": [
+          {
+            "name": "asset",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "price",
+            "type": "uint128",
+            "internalType": "uint128"
+          }
+        ],
+        "name": "adminSetPrice",
+        "payable": false
+      },
+      "contractInputsValues": {
+        "asset": "0xD7dF5863A3e742F0c767768cDfcb63f09E0422f6",
+        "price": "669587992324702233344"
+      }
+    },
+    {
+      "to": "0xAE83F1A1Ea8a4e7CbcaC3551B88E22Baea25f26D",
+      "value": "0",
+      "data": "0x870cb18a0000000000000000000000006bfe75d1ad432050ea973c3a3dcd88f02e2444c3000000000000000000000000000000000000000000000014fac567f02117a788",
+      "contractMethod": {
+        "inputs": [
+          {
+            "name": "asset",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "price",
+            "type": "uint128",
+            "internalType": "uint128"
+          }
+        ],
+        "name": "adminSetPrice",
+        "payable": false
+      },
+      "contractInputsValues": {
+        "asset": "0x6Bfe75D1ad432050eA973C3A3DcD88F02e2444C3",
+        "price": "387004844835130025864"
+      }
+    },
+    {
+      "to": "0xAE83F1A1Ea8a4e7CbcaC3551B88E22Baea25f26D",
+      "value": "0",
+      "data": "0x870cb18a0000000000000000000000007313ea16493b2f55054df0131a3a14b043ec8992000000000000000000000000000000000000000000000005248dc684f6534000",
+      "contractMethod": {
+        "inputs": [
+          {
+            "name": "asset",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "price",
+            "type": "uint128",
+            "internalType": "uint128"
+          }
+        ],
+        "name": "adminSetPrice",
+        "payable": false
+      },
+      "contractInputsValues": {
+        "asset": "0x7313EA16493b2f55054Df0131A3A14B043ec8992",
+        "price": "94867700000000000000"
+      }
+    },
+    {
+      "to": "0xAE83F1A1Ea8a4e7CbcaC3551B88E22Baea25f26D",
+      "value": "0",
+      "data": "0x870cb18a0000000000000000000000008b6acf6041a81567f012ff6a4c6d96d5818d74bf00000000000000000000000000000000000000000000003557425a16d596dbd4",
+      "contractMethod": {
+        "inputs": [
+          {
+            "name": "asset",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "price",
+            "type": "uint128",
+            "internalType": "uint128"
+          }
+        ],
+        "name": "adminSetPrice",
+        "payable": false
+      },
+      "contractInputsValues": {
+        "asset": "0x8b6ACf6041A81567f012Ff6A4C6D96d5818d74bF",
+        "price": "983965122990488083412"
+      }
+    },
+    {
+      "to": "0xAE83F1A1Ea8a4e7CbcaC3551B88E22Baea25f26D",
+      "value": "0",
+      "data": "0x870cb18a000000000000000000000000ee268780473e7a0e47bac41547c6e01512555a1600000000000000000000000000000000000000000000000be9315e2304e3c000",
+      "contractMethod": {
+        "inputs": [
+          {
+            "name": "asset",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "price",
+            "type": "uint128",
+            "internalType": "uint128"
+          }
+        ],
+        "name": "adminSetPrice",
+        "payable": false
+      },
+      "contractInputsValues": {
+        "asset": "0xee268780473e7a0e47bac41547c6e01512555a16",
+        "price": "219717500000000000000"
+      }
+    },
+    {
+      "to": "0xAE83F1A1Ea8a4e7CbcaC3551B88E22Baea25f26D",
+      "value": "0",
+      "data": "0x870cb18a0000000000000000000000007048f5227b032326cc8dbc53cf3fddd947a2c757000000000000000000000000000000000000000000000027c62206b0d81a0000",
+      "contractMethod": {
+        "inputs": [
+          {
+            "name": "asset",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "price",
+            "type": "uint128",
+            "internalType": "uint128"
+          }
+        ],
+        "name": "adminSetPrice",
+        "payable": false
+      },
+      "contractInputsValues": {
+        "asset": "0x7048F5227b032326cC8DBC53cF3FdDD947a2c757",
+        "price": "733700000000000000000"
+      }
+    },
+    {
+      "to": "0xAE83F1A1Ea8a4e7CbcaC3551B88E22Baea25f26D",
+      "value": "0",
+      "data": "0x870cb18a000000000000000000000000a9ee28c80f960b889dfbd1902055218cba016f7500000000000000000000000000000000000000000000000b6d09f6ea92bb39ce",
+      "contractMethod": {
+        "inputs": [
+          {
+            "name": "asset",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "price",
+            "type": "uint128",
+            "internalType": "uint128"
+          }
+        ],
+        "name": "adminSetPrice",
+        "payable": false
+      },
+      "contractInputsValues": {
+        "asset": "0xA9eE28C80f960B889dFbd1902055218cBa016F75",
+        "price": "210771267323074132430"
+      }
+    },
+    {
+      "to": "0xAE83F1A1Ea8a4e7CbcaC3551B88E22Baea25f26D",
+      "value": "0",
+      "data": "0x870cb18a000000000000000000000000af6c03acf72355ce98d0741302b78870b376428c000000000000000000000000000000000000000000000002a610e13acca18000",
+      "contractMethod": {
+        "inputs": [
+          {
+            "name": "asset",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "price",
+            "type": "uint128",
+            "internalType": "uint128"
+          }
+        ],
+        "name": "adminSetPrice",
+        "payable": false
+      },
+      "contractInputsValues": {
+        "asset": "0xaf6c03acf72355ce98d0741302b78870b376428c",
+        "price": "48859800000000000000"
+      }
+    },
+    {
+      "to": "0xAE83F1A1Ea8a4e7CbcaC3551B88E22Baea25f26D",
+      "value": "0",
+      "data": "0x870cb18a00000000000000000000000003e4bd1ea53f1da84513da0319d1f03dd1bbcf93000000000000000000000000000000000000000000000007b26542e75fcc9856",
+      "contractMethod": {
+        "inputs": [
+          {
+            "name": "asset",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "price",
+            "type": "uint128",
+            "internalType": "uint128"
+          }
+        ],
+        "name": "adminSetPrice",
+        "payable": false
+      },
+      "contractInputsValues": {
+        "asset": "0x03E4bd1Ea53f1da84513da0319D1f03dD1BBCf93",
+        "price": "141981962788877932630"
+      }
+    },
+    {
+      "to": "0xAE83F1A1Ea8a4e7CbcaC3551B88E22Baea25f26D",
+      "value": "0",
+      "data": "0x870cb18a0000000000000000000000009351abd19f42101dd36025e495b98e910b255d78000000000000000000000000000000000000000000000006dc9100e8500de000",
+      "contractMethod": {
+        "inputs": [
+          {
+            "name": "asset",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "price",
+            "type": "uint128",
+            "internalType": "uint128"
+          }
+        ],
+        "name": "adminSetPrice",
+        "payable": false
+      },
+      "contractInputsValues": {
+        "asset": "0x9351abd19f42101dd36025e495b98e910b255d78",
+        "price": "126573950000000000000"
+      }
+    },
+    {
+      "to": "0xAE83F1A1Ea8a4e7CbcaC3551B88E22Baea25f26D",
+      "value": "0",
+      "data": "0x870cb18a0000000000000000000000000cde6936d305d5b34667fc46425e852efd73559a00000000000000000000000000000000000000000000002781ff7d49a122a328",
+      "contractMethod": {
+        "inputs": [
+          {
+            "name": "asset",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "price",
+            "type": "uint128",
+            "internalType": "uint128"
+          }
+        ],
+        "name": "adminSetPrice",
+        "payable": false
+      },
+      "contractInputsValues": {
+        "asset": "0x0cdE6936d305d5B34667fC46425E852efd73559a",
+        "price": "728790362379815920424"
+      }
+    },
+    {
+      "to": "0xAE83F1A1Ea8a4e7CbcaC3551B88E22Baea25f26D",
+      "value": "0",
+      "data": "0x870cb18a000000000000000000000000b4d695569236273745b4cd54b539b1b9cc1513af0000000000000000000000000000000000000000000000046c149e4c107d58f0",
+      "contractMethod": {
+        "inputs": [
+          {
+            "name": "asset",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "price",
+            "type": "uint128",
+            "internalType": "uint128"
+          }
+        ],
+        "name": "adminSetPrice",
+        "payable": false
+      },
+      "contractInputsValues": {
+        "asset": "0xb4D695569236273745B4CD54B539b1b9Cc1513af",
+        "price": "81574999999999990000"
+      }
+    },
+    {
+      "to": "0xAE83F1A1Ea8a4e7CbcaC3551B88E22Baea25f26D",
+      "value": "0",
+      "data": "0x870cb18a0000000000000000000000008b872732b07be325a8803cdb480d9d20b6f8d11b000000000000000000000000000000000000000000000002ef2e5a10e3c6c000",
+      "contractMethod": {
+        "inputs": [
+          {
+            "name": "asset",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "price",
+            "type": "uint128",
+            "internalType": "uint128"
+          }
+        ],
+        "name": "adminSetPrice",
+        "payable": false
+      },
+      "contractInputsValues": {
+        "asset": "0x8b872732b07be325a8803cdb480d9d20b6f8d11b",
+        "price": "54128300000000000000"
+      }
+    },
+    {
+      "to": "0xAE83F1A1Ea8a4e7CbcaC3551B88E22Baea25f26D",
+      "value": "0",
+      "data": "0x870cb18a0000000000000000000000004fd67cb8cfedc718bac984b5936abe3330d0a2a4000000000000000000000000000000000000000000000068d7a4413a95780000",
+      "contractMethod": {
+        "inputs": [
+          {
+            "name": "asset",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "price",
+            "type": "uint128",
+            "internalType": "uint128"
+          }
+        ],
+        "name": "adminSetPrice",
+        "payable": false
+      },
+      "contractInputsValues": {
+        "asset": "0x4Fd67CB8CFEdc718BAc984b5936abE3330d0a2A4",
+        "price": "1934000000000000000000"
+      }
+    },
+    {
+      "to": "0xAE83F1A1Ea8a4e7CbcaC3551B88E22Baea25f26D",
+      "value": "0",
+      "data": "0x870cb18a000000000000000000000000d0a58bc9d88d3ff48c0294cb7e45937d0e41a928000000000000000000000000000000000000000000000007e90bfae1f9004e20",
+      "contractMethod": {
+        "inputs": [
+          {
+            "name": "asset",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "price",
+            "type": "uint128",
+            "internalType": "uint128"
+          }
+        ],
+        "name": "adminSetPrice",
+        "payable": false
+      },
+      "contractInputsValues": {
+        "asset": "0xd0a58bc9d88d3ff48c0294cb7e45937d0e41a928",
+        "price": "145920000000000020000"
+      }
+    },
+    {
+      "to": "0xAE83F1A1Ea8a4e7CbcaC3551B88E22Baea25f26D",
+      "value": "0",
+      "data": "0x870cb18a0000000000000000000000006a708ead771238919d85930b5a0f10454e1c331a0000000000000000000000000000000000000000000000293eec55f5ac765df1",
+      "contractMethod": {
+        "inputs": [
+          {
+            "name": "asset",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "price",
+            "type": "uint128",
+            "internalType": "uint128"
+          }
+        ],
+        "name": "adminSetPrice",
+        "payable": false
+      },
+      "contractInputsValues": {
+        "asset": "0x6a708EAD771238919D85930b5a0f10454E1C331a",
+        "price": "760850600460595650033"
+      }
+    },
+    {
+      "to": "0xAE83F1A1Ea8a4e7CbcaC3551B88E22Baea25f26D",
+      "value": "0",
+      "data": "0x870cb18a00000000000000000000000071e9dc9debc18650bd2342b93623b88c2ad00c89000000000000000000000000000000000000000000000004dd418f9aadd92f6d",
+      "contractMethod": {
+        "inputs": [
+          {
+            "name": "asset",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "price",
+            "type": "uint128",
+            "internalType": "uint128"
+          }
+        ],
+        "name": "adminSetPrice",
+        "payable": false
+      },
+      "contractInputsValues": {
+        "asset": "0x71e9dc9debc18650bd2342b93623b88c2ad00c89",
+        "price": "89730158345210900333"
+      }
+    },
+    {
+      "to": "0xAE83F1A1Ea8a4e7CbcaC3551B88E22Baea25f26D",
+      "value": "0",
+      "data": "0x870cb18a0000000000000000000000002494b603319d4d9f9715c9f4496d9e0364b59d93000000000000000000000000000000000000000000000016186f04003cb08000",
+      "contractMethod": {
+        "inputs": [
+          {
+            "name": "asset",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "price",
+            "type": "uint128",
+            "internalType": "uint128"
+          }
+        ],
+        "name": "adminSetPrice",
+        "payable": false
+      },
+      "contractInputsValues": {
+        "asset": "0x2494b603319d4D9F9715c9f4496d9E0364B59d93",
+        "price": "407589000000000000000"
+      }
+    },
+    {
+      "to": "0xAE83F1A1Ea8a4e7CbcaC3551B88E22Baea25f26D",
+      "value": "0",
+      "data": "0x870cb18a000000000000000000000000c37042a7a4fa510d8884a433762ab87257b91965000000000000000000000000000000000000000000000017d81c667dfb238379",
+      "contractMethod": {
+        "inputs": [
+          {
+            "name": "asset",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "price",
+            "type": "uint128",
+            "internalType": "uint128"
+          }
+        ],
+        "name": "adminSetPrice",
+        "payable": false
+      },
+      "contractInputsValues": {
+        "asset": "0xC37042A7a4fa510D8884a433762aB87257B91965",
+        "price": "439847547998130373497"
+      }
+    },
+    {
+      "to": "0xAE83F1A1Ea8a4e7CbcaC3551B88E22Baea25f26D",
+      "value": "0",
+      "data": "0x870cb18a00000000000000000000000094174e3d1335db402dd03a092f7aa7ac2cb32be4000000000000000000000000000000000000000000000005df84fffd75d20000",
+      "contractMethod": {
+        "inputs": [
+          {
+            "name": "asset",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "price",
+            "type": "uint128",
+            "internalType": "uint128"
+          }
+        ],
+        "name": "adminSetPrice",
+        "payable": false
+      },
+      "contractInputsValues": {
+        "asset": "0x94174e3d1335db402dd03a092f7aa7ac2cb32be4",
+        "price": "108340000000000000000"
+      }
+    }
+  ]
+}

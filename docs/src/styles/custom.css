@@ -1,0 +1,9 @@
+/* Widen the content area — default is ~50rem which feels narrow */
+:root {
+	--sl-content-width: 75rem;
+}
+
+/* Make the main content column wider relative to the TOC sidebar */
+.main-pane {
+	max-width: 100%;
+}

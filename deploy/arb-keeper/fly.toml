@@ -1,0 +1,20 @@
+# Demo keeper for Arbitrum test instance C (POP-104, POP-98). Dev/test only; Reality rTokens only. Deploy from the repo root:
+#   fly deploy . -c deploy/arb-keeper/fly.toml --dockerfile deploy/arb-keeper/Dockerfile
+# Oracle address and expected state: the deployment manifest deploy/arb-keeper/arbitrum-c.json (a byte copy of
+# poppieOracle deployments/arbitrum-c.json, baked into the image; re-copy it and redeploy when it changes).
+# Secrets: STREAMS_USER_ID, STREAMS_SECRET, plus POPPIE_KMS_KEY_NAME + GCP credentials (or legacy KEEPER_PRIVATE_KEY; see run.sh). No public service: statusd (port 8080,
+# /status) is reachable only on the Fly private network.
+app = "poppie-arb-keeper"
+primary_region = "iad"
+
+[env]
+  RPC = "https://arb1.arbitrum.io/rpc"
+  INTERVAL = "1800"
+
+[mounts]
+  source = "keeper_data"
+  destination = "/data"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "256mb"

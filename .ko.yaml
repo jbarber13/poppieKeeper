@@ -1,0 +1,26 @@
+defaultBaseImage: gcr.io/distroless/static:nonroot
+builds:
+  - id: push
+    main: ./cmd/push
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
+    env:
+      - CGO_ENABLED=0
+  - id: monitor
+    main: ./cmd/monitor
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
+    env:
+      - CGO_ENABLED=0
+  - id: alert-relay
+    main: ./cmd/alert-relay
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
+    env:
+      - CGO_ENABLED=0

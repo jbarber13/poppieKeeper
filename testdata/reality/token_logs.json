@@ -1,0 +1,39 @@
+{
+ "source": "Local anvil fork of Arbitrum One at block 521342402 (real Reality contracts, nothing broadcast). Captured 2026-11-30 from receipts of: the admin Safe 0xE656..BcBB executing the real rSOXX 3:1 action (0xe5839443) and calling setActionRegistry(0xd0d0) (0x79c36a7f); the beacon owner Safe 0x7fD7..4fdc calling upgradeTo(0x129E..c4ba). blockNumber and transactionHash are local to the fork.",
+ "logs": [
+  {
+   "address": "0x8e4ad4ee23d909aefcc50a93ff367c36881c6fc0",
+   "topics": ["0x2205df4534432b2f60654a3fdb48737ffdaf3e9edb1a498bd985bc026b15b055"],
+   "data": "0x0000000000000000000000000000000000000000000000000de0b6b3a764000000000000000000000000000000000000000000000000000029a2241af62c0000000000000000000000000000000000000000000000000000000000006aebdd78",
+   "blockNumber": "0x1f12ef43",
+   "transactionHash": "0x0000000000000000000000000000000000000000000000000000000000000001",
+   "logIndex": "0x1",
+   "note": "UIMultiplierUpdated(uint256 old, uint256 new, uint256 timestamp) on rSOXX: 1e18 -> 3e18"
+  },
+  {
+   "address": "0x8e4ad4ee23d909aefcc50a93ff367c36881c6fc0",
+   "topics": [
+    "0xb363a1a680b3bcf3be45111bae8b7d00ea20dc42bf3fa9e7221b83e0e89e16a6",
+    "0x000000000000000000000000d01f8aa971a3f4d13d52299bdd30225b1d7f40f1",
+    "0x000000000000000000000000000000000000000000000000000000000000d0d0"
+   ],
+   "data": "0x",
+   "blockNumber": "0x1f12ef44",
+   "transactionHash": "0x0000000000000000000000000000000000000000000000000000000000000002",
+   "logIndex": "0x0",
+   "note": "action registry replaced on rSOXX: topics[1] old registry, topics[2] new registry"
+  },
+  {
+   "address": "0x9a570740faf9c77255e389a7bccb7d460a5f4948",
+   "topics": [
+    "0xbc7cd75a20ee27fd9adebab32041f755214dbc6bffa90cc0225b39da2e5c2d3b",
+    "0x000000000000000000000000129ea4ddb91c836f89dfa9ef8102f9e505dfc4ba"
+   ],
+   "data": "0x",
+   "blockNumber": "0x1f12ef45",
+   "transactionHash": "0x0000000000000000000000000000000000000000000000000000000000000003",
+   "logIndex": "0x0",
+   "note": "beacon Upgraded(address indexed implementation)"
+  }
+ ]
+}

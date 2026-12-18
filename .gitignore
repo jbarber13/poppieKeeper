@@ -1,0 +1,10 @@
+bin/
+infra/infra
+test/integration/out/
+test/integration/cache/
+.env
+.env.*
+docs/node_modules/
+docs/dist/
+docs/.astro/
+__pycache__/
