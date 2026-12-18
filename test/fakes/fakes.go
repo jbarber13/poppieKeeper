@@ -6,13 +6,11 @@
 //     ABI-encoded v11 (24/5 equities) or v8 reports;
 //   - AlphaVantage: REALTIME_BULK_QUOTES (schema from AV's sample);
 //   - Polygon: single-ticker snapshot;
-//   - Backed: xStocks public API (multiplier and asset list).
 package fakes
 
 import (
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -107,11 +105,11 @@ func (d *DataStreams) serve(w http.ResponseWriter, r *http.Request) {
 	f, ok := d.feeds[id]
 	d.mu.Unlock()
 	if r.Header.Get("Authorization") == "" || r.Header.Get("X-Authorization-Signature-SHA256") == "" {
-		http.Error(w, "unauthorized", 401)
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
 	if !ok {
-		http.Error(w, "feed not found", 404)
+		http.Error(w, "feed not found", http.StatusNotFound)
 		return
 	}
 	if f.httpCode != 0 {
@@ -303,98 +301,6 @@ func NewPolygon() *Polygon {
 		}})
 	}))
 	return p
-}
-
-// --- Backed xStocks API ---
-
-// BackedMult is Backed's multiplier response.
-type BackedMult struct {
-	Current    float64
-	New        float64
-	Activation time.Time
-	Reason     string
-}
-
-// Backed fakes the xStocks public API.
-type Backed struct {
-	*httptest.Server
-	mu      sync.Mutex
-	mults   map[string]BackedMult
-	halted  map[string]bool
-	noIssue map[string]bool
-	fail    int
-	Latency time.Duration
-	Calls   int
-	// MultCalls counts /multiplier requests.
-	MultCalls int
-}
-
-func NewBacked() *Backed {
-	b := &Backed{mults: map[string]BackedMult{}, halted: map[string]bool{}, noIssue: map[string]bool{}}
-	b.Server = httptest.NewServer(http.HandlerFunc(b.serve))
-	return b
-}
-
-func (b *Backed) SetMultiplier(sym string, m BackedMult) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.mults[sym] = m
-}
-
-func (b *Backed) SetWindDown(sym string, halted, noIssuance bool) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.halted[sym], b.noIssue[sym] = halted, noIssuance
-}
-
-func (b *Backed) Fail(code int) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.fail = code
-}
-
-func (b *Backed) serve(w http.ResponseWriter, r *http.Request) {
-	time.Sleep(b.Latency)
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.Calls++
-	if b.fail != 0 {
-		http.Error(w, "injected", b.fail)
-		return
-	}
-	path := strings.TrimPrefix(r.URL.Path, "/api/v2/public/assets")
-	if path == "" || path == "/" {
-		var nodes []map[string]any
-		for sym := range b.mults {
-			ops := []string{"Issuance", "Redemption", "Bridge"}
-			if b.noIssue[sym] {
-				ops = []string{"Redemption"}
-			}
-			nodes = append(nodes, map[string]any{"symbol": sym, "isTradingHalted": b.halted[sym], "allowedOperations": ops,
-				"trading": map[string]any{"tradingHoursMode": "TwentyFourFive", "currentPeriod": "market", "openNow": true, "isTradingHalted": b.halted[sym]}})
-		}
-		writeJSON(w, map[string]any{"nodes": nodes, "page": map[string]any{"currentPage": 0, "hasNextPage": false}})
-		return
-	}
-	if strings.HasSuffix(path, "/multiplier") {
-		b.MultCalls++
-		sym := strings.TrimSuffix(strings.TrimPrefix(path, "/"), "/multiplier")
-		m, ok := b.mults[sym]
-		if !ok {
-			http.Error(w, fmt.Sprintf(`{"message":"asset %s not found"}`, sym), 404)
-			return
-		}
-		var act any = 0
-		var reason any
-		if m.New != 0 {
-			act = m.Activation.UTC().Format("2006-01-02T15:04:05.000Z")
-			reason = m.Reason
-		}
-		writeJSON(w, map[string]any{"currentMultiplier": m.Current, "newMultiplier": m.New,
-			"activationDateTime": act, "reason": reason})
-		return
-	}
-	http.Error(w, "not found", 404)
 }
 
 func writeJSON(w http.ResponseWriter, v any) {

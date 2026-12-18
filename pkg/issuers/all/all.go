@@ -4,5 +4,4 @@ package all
 
 import (
 	_ "github.com/oku-trade/poppie/pkg/issuers/reality"
-	_ "github.com/oku-trade/poppie/pkg/issuers/xstocks"
 )

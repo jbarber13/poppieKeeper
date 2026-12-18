@@ -79,22 +79,17 @@ func TestChainValidateFailures(t *testing.T) {
 	}
 }
 
-func devBSCConfig() *config.Config {
+// testChainConfig registers validChain as "testchain" for one test.
+func testChainConfig(t *testing.T) *config.Config {
+	Dev["testchain"] = validChain()
+	t.Cleanup(func() { delete(Dev, "testchain") })
 	c := config.DefaultConfig()
-	c.Chain = "bsc"
+	c.Chain = "testchain"
 	return &c
 }
 
-func TestResolveDevBSC(t *testing.T) {
-	ch, err := Resolve(devBSCConfig())
-	require.NoError(t, err)
-	assert.Equal(t, uint64(56), ch.ChainID)
-	assert.Len(t, ch.Assets, 37)
-	assert.NotEqual(t, common.Address{}, ch.OracleAddress)
-}
-
 func TestResolveUnknownChain(t *testing.T) {
-	c := devBSCConfig()
+	c := testChainConfig(t)
 	c.Chain = "dogechain"
 	_, err := Resolve(c)
 	require.Error(t, err)
@@ -102,7 +97,7 @@ func TestResolveUnknownChain(t *testing.T) {
 }
 
 func TestResolveOracleOverride(t *testing.T) {
-	c := devBSCConfig()
+	c := testChainConfig(t)
 	c.OracleAddress = "0x000000000000000000000000000000000000bEEF"
 	ch, err := Resolve(c)
 	require.NoError(t, err)
@@ -153,27 +148,18 @@ func TestResolveManifest(t *testing.T) {
 	require.NoError(t, err, "the same address is not a conflict")
 	assert.Equal(t, common.HexToAddress(oracle), ch.OracleAddress)
 
-	// A compiled-in address (BSC) the manifest disagrees with is refused too.
-	b := devBSCConfig()
-	b.Manifest = manifestFile(t, 56, oracle)
+	// A compiled-in address the manifest disagrees with is refused too.
+	b := testChainConfig(t)
+	b.Manifest = manifestFile(t, 31337, oracle)
 	_, err = Resolve(b)
 	require.ErrorContains(t, err, "differs from manifest")
 }
 
 func TestResolveWithoutManifest(t *testing.T) {
-	ch, err := Resolve(devBSCConfig())
+	ch, err := Resolve(testChainConfig(t))
 	require.NoError(t, err)
 	assert.Nil(t, ch.Manifest)
-	assert.Equal(t, common.HexToAddress("0x8cCFe4A49614DE7F3204D436b254fC874De9AC76"), ch.OracleAddress, "compiled address kept")
-}
-
-func TestResolveProdBSC(t *testing.T) {
-	c := devBSCConfig()
-	c.Environment = "prod"
-	ch, err := Resolve(c)
-	require.NoError(t, err)
-	assert.Equal(t, "bsc", ch.Name)
-	assert.Len(t, ch.Assets, 37)
+	assert.Equal(t, validChain().OracleAddress, ch.OracleAddress, "compiled address kept")
 }
 
 // TestCompiledRegistries is the CI gate for dev.go / prod.go / assets.go:
@@ -181,7 +167,6 @@ func TestResolveProdBSC(t *testing.T) {
 // defined asset must be fully valid. (Oracle address and asset lists may
 // be empty pre-deployment; Resolve still requires them at runtime.)
 func TestCompiledRegistries(t *testing.T) {
-	require.NotEmpty(t, Registries["dev"], "dev registry must exist")
 	for env, registry := range Registries {
 		for name, ch := range registry {
 			t.Run(env+"/"+name, func(t *testing.T) {
@@ -198,11 +183,6 @@ func TestCompiledRegistries(t *testing.T) {
 			})
 		}
 	}
-}
-
-func TestDevBSCAssetsComplete(t *testing.T) {
-	// The 37 Ondo GM tokens ported from PoppieEulerBSC.
-	assert.Len(t, BSCAssets, 37)
 }
 
 func TestCollectFeedIDs(t *testing.T) {

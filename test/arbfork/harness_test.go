@@ -1,12 +1,8 @@
 // Package arbfork runs the v2 keeper end to end against a local anvil fork
-// of Arbitrum One: real issuer tokens (Reality rTokens; xStocks wrappers
-// for the parked xStocks module), a freshly deployed PoppieEulerOracle,
+// of Arbitrum One: real Reality rTokens, a freshly deployed PoppieEulerOracle,
 // the production KMS signer against kms-emu, and fake Data Streams /
-// second-source / Backed API servers. Issuer keys are impersonated to
+// second-source API servers. Issuer keys are impersonated to
 // create corporate actions, pauses and fees.
-//
-// Pipeline (issuer-agnostic) scenarios run on Reality names, the issuer
-// the Arbitrum chain lists; xStocks scenarios exercise the parked module.
 //
 // Needs ARB_RPC_URL, anvil and forge; skipped otherwise.
 package arbfork
@@ -47,7 +43,6 @@ import (
 	"github.com/oku-trade/poppie/pkg/gates"
 	"github.com/oku-trade/poppie/pkg/halt"
 	"github.com/oku-trade/poppie/pkg/issuers/reality"
-	"github.com/oku-trade/poppie/pkg/issuers/xstocks"
 	"github.com/oku-trade/poppie/pkg/keeperstate"
 	"github.com/oku-trade/poppie/pkg/kmsemu"
 	"github.com/oku-trade/poppie/pkg/pushv2"
@@ -85,7 +80,6 @@ type harness struct {
 	ds       *fakes.DataStreams
 	av       *fakes.AlphaVantage
 	poly     *fakes.Polygon
-	backed   *fakes.Backed
 	assets   []chains.Asset
 	chain    chains.Chain
 	cfg      *config.Config
@@ -113,19 +107,6 @@ func requireTools(t *testing.T) string {
 		}
 	}
 	return url
-}
-
-// pick returns xStocks assets (parked module) by symbol.
-func pick(symbols ...string) []chains.Asset {
-	var out []chains.Asset
-	for _, s := range symbols {
-		for _, a := range xstocks.ArbitrumAssets {
-			if a.Symbol == s {
-				out = append(out, a)
-			}
-		}
-	}
-	return out
 }
 
 // newHarness starts anvil, deploys and configures the oracle for assets,
@@ -181,7 +162,7 @@ func newHarnessWith(t *testing.T, assets []chains.Asset, o harnessOpts) *harness
 	if o.keepForkTime {
 		hd, err := h.eth.HeaderByNumber(ctx, nil)
 		require.NoError(t, err)
-		h.timeSkew = time.Unix(int64(hd.Time), 0).Add(o.afterForkTime).Sub(time.Now())
+		h.timeSkew = time.Until(time.Unix(int64(hd.Time), 0).Add(o.afterForkTime))
 	}
 	h.call("evm_setNextBlockTimestamp", h.now().Unix())
 	h.call("evm_mine")
@@ -213,8 +194,8 @@ func newHarnessWith(t *testing.T, assets []chains.Asset, o harnessOpts) *harness
 	h.oracle = h.deploy("PoppieEulerOracle.sol", "PoppieEulerOracle", ctor)
 
 	// Fakes.
-	h.ds, h.av, h.poly, h.backed = fakes.NewDataStreams(), fakes.NewAlphaVantage(), fakes.NewPolygon(), fakes.NewBacked()
-	t.Cleanup(func() { h.ds.Close(); h.av.Close(); h.poly.Close(); h.backed.Close() })
+	h.ds, h.av, h.poly = fakes.NewDataStreams(), fakes.NewAlphaVantage(), fakes.NewPolygon()
+	t.Cleanup(func() { h.ds.Close(); h.av.Close(); h.poly.Close() })
 
 	// Chain definition.
 	// The chain lists exactly the issuer modules of the assets under test.
@@ -255,9 +236,6 @@ func newHarnessWith(t *testing.T, assets []chains.Asset, o harnessOpts) *harness
 	for _, a := range assets {
 		m := h.onchainMultiplier(a)
 		h.adminSetPrice(a.Address, mul18(fakes.Price18(h.prices[a.Ticker]), m))
-		if a.Multiplier.Type == xstocks.Type {
-			h.backed.SetMultiplier(a.Symbol, fakes.BackedMult{Current: f18(m)})
-		}
 	}
 	h.refreshFeeds(fakes.StatusRegular)
 
@@ -278,7 +256,6 @@ func (h *harness) buildRunner() *pushv2.Runner {
 	require.NoError(h.t, err)
 	lm, err := runlock.New(fxtest.NewLifecycle(h.t), log, h.cfg)
 	require.NoError(h.t, err)
-	h.cfg.XStocksAPIURL, h.cfg.XStocksNetwork = h.backed.URL, "Arbitrum"
 	r, err := pushv2.New(pushv2.Deps{
 		Log: log, Cfg: h.cfg, Chain: h.chain, Client: hookClient{Client: h.eth, h: h}, Signer: h.signer,
 		Primary:  cl,
@@ -414,12 +391,6 @@ func (h *harness) view(to common.Address, data []byte) []byte {
 	return out
 }
 
-func (h *harness) viewAddr(to common.Address, fn string) common.Address {
-	a, err := ghostabi.NewDecoder(h.view(to, ghostabi.SIG(fn).Fn())).Address()
-	require.NoError(h.t, err)
-	return a
-}
-
 func (h *harness) viewU(to common.Address, data []byte) *uint256.Int {
 	v, err := ghostabi.NewDecoder(h.view(to, data)).Uint256()
 	require.NoError(h.t, err)
@@ -471,27 +442,6 @@ func (h *harness) setSequencer(answer int64, startedAt time.Time) {
 	h.sendAs(common.HexToAddress(anvilAdmin), h.seqFeed, b.Finish(ghostabi.SIG("set", ghostabi.INT256, ghostabi.UINT256).Fn()))
 }
 
-// scheduleMultiplier calls updateMultiplierValue as Backed's updater.
-func (h *harness) scheduleMultiplier(a chains.Asset, newMult *uint256.Int, activation time.Time) {
-	updater := h.viewAddr(a.Token, "multiplierUpdater")
-	cur := h.onchainMultiplier(a)
-	b := new(ghostabi.Builder)
-	b.Uint256(newMult).Uint256(cur).Uint256(uint256.NewInt(uint64(activation.Unix())))
-	h.sendAs(updater, a.Token, b.Finish(ghostabi.SIG("updateMultiplierValue", ghostabi.UINT256, ghostabi.UINT256, ghostabi.UINT256).Fn()))
-}
-
-// pause sets isPaused on the token or wrapper as its pauser.
-func (h *harness) pause(target common.Address, on bool) {
-	pauser := h.viewAddr(target, "pauser")
-	b := new(ghostabi.Builder)
-	if on {
-		b.Uint256(uint256.NewInt(1))
-	} else {
-		b.Uint256(uint256.NewInt(0))
-	}
-	h.sendAs(pauser, target, b.Finish(ghostabi.SIG("setPause", ghostabi.BOOL).Fn()))
-}
-
 func (h *harness) setCalendar(events []corpactions.Event) {
 	if events == nil {
 		events = []corpactions.Event{}
@@ -505,11 +455,6 @@ func mul18(a *big.Int, m *uint256.Int) *uint256.Int {
 	x.Div(x, big.NewInt(1e18))
 	v, _ := uint256.FromBig(x)
 	return v
-}
-
-func f18(v *uint256.Int) float64 {
-	f, _ := new(big.Float).Quo(new(big.Float).SetInt(v.ToBig()), big.NewFloat(1e18)).Float64()
-	return f
 }
 
 func freePortErr() (int, error) {

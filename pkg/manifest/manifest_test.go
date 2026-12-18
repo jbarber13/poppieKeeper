@@ -1,8 +1,6 @@
 package manifest
 
 import (
-	"crypto/sha256"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -69,26 +67,4 @@ func TestLoadRefuses(t *testing.T) {
 	}
 	_, err := Load(filepath.Join(t.TempDir(), "missing.json"))
 	require.Error(t, err)
-}
-
-// The Fly keeper ships a copy of poppieOracle's manifest; it must be the
-// same bytes. POPPIE_MANIFEST_SOURCE points at another copy to compare.
-func TestDeployCopyMatchesSource(t *testing.T) {
-	const deploy = "../../deploy/arb-keeper/arbitrum-c.json"
-	m, err := Load(deploy)
-	require.NoError(t, err, "the committed manifest must load")
-	assert.EqualValues(t, 42161, m.ChainID)
-
-	src := os.Getenv("POPPIE_MANIFEST_SOURCE")
-	if src == "" {
-		src = "../../../poppieOracle/deployments/arbitrum-c.json"
-	}
-	want, err := os.ReadFile(src)
-	if err != nil {
-		t.Skipf("no poppieOracle manifest at %s", src)
-	}
-	got, err := os.ReadFile(deploy)
-	require.NoError(t, err)
-	require.Equal(t, fmt.Sprintf("%x", sha256.Sum256(want)), fmt.Sprintf("%x", sha256.Sum256(got)),
-		"deploy/arb-keeper/arbitrum-c.json differs from %s: re-copy the manifest", src)
 }

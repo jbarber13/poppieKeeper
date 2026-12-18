@@ -41,7 +41,6 @@ var (
 	realityBeaconOwner = common.HexToAddress("0x7fD7A3Af05065fceEBbDa0B021206943423e4fdc")
 	realityMinter      = common.HexToAddress("0x129Ea4DDb91C836f89Dfa9EF8102F9E505DFC4ba") // any contract with code
 	soxxSplitID        = common.HexToHash("0x077fabc3608719f0def5393d21fac276c60f762fca6cfc2b34283213f56c3a96")
-	soxxEffective      = time.Date(2026, 11, 5, 7, 0, 0, 0, time.UTC)
 	nov5               = time.Date(2026, 11, 5, 0, 0, 0, 0, time.UTC)
 )
 

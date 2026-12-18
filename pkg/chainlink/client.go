@@ -179,11 +179,6 @@ func New(log *slog.Logger, cfg *config.Config, provider secrets.Provider) (*Clie
 	}, nil
 }
 
-// bulkResponse is the /api/v1/reports/bulk response.
-type bulkResponse struct {
-	Reports []reportEnvelope `json:"reports"`
-}
-
 // latestResponse is the /api/v1/reports/latest response.
 type latestResponse struct {
 	Report reportEnvelope `json:"report"`
