@@ -2,9 +2,13 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log/slog"
+	"net/http"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/oku-trade/poppie/internal/alert"
 	"github.com/oku-trade/poppie/internal/chain"
@@ -54,13 +58,62 @@ func serve(ctx context.Context, cfg *config.Config, p *profile.Profile) error {
 		discord = alert.NewDiscord(cfg.Discord, log)
 		go discord.Run(ctx)
 	}
+	store := state.Open(cfg.StateDir, p.Name)
+	alerts := alert.NewRouter(log, p.Name, discord)
+	if awaitState(ctx, store, alerts, log, cfg.Listen, p.Name, stateRetry); ctx.Err() != nil {
+		return nil
+	}
 	k, err := keeper.New(ctx, keeper.Deps{
-		Profile: p, Client: client, Signer: signer, Store: state.Open(cfg.StateDir, p.Name),
+		Profile: p, Client: client, Signer: signer, Store: store,
 		Streams: datastreams.New(cfg.StreamsUser, cfg.StreamsSecret, p.DataStreams.FetchConcurrency),
-		Issuers: issuers, Alerts: alert.NewRouter(log, p.Name, discord), Log: log, Listen: cfg.Listen,
+		Issuers: issuers, Alerts: alerts, Log: log, Listen: cfg.Listen,
 	})
 	if err != nil {
 		return err
 	}
 	return k.Run(ctx)
+}
+
+const stateRetry = 10 * time.Second
+
+// awaitState keeps the process up while the state is missing or unreadable,
+// so the operator can reach the machine (fly ssh) to run `poppie state init`
+// or repair it, instead of a restart loop. It pages once, answers every HTTP
+// request with 503 and re-reads the state every retry. It returns once the
+// state loads or ctx ends.
+func awaitState(ctx context.Context, store *state.Store, alerts *alert.Router, log *slog.Logger, listen, profile string, retry time.Duration) {
+	_, err := store.Load()
+	if err == nil {
+		return
+	}
+	alerts.Route(state.New(profile, state.Init{}), alert.Alert{Code: "state_unavailable", Detail: err.Error()}, time.Now())
+	if listen != "" {
+		why := "state unavailable: " + err.Error()
+		srv := &http.Server{Addr: listen, ReadHeaderTimeout: 5 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, why, http.StatusServiceUnavailable)
+		})}
+		go func() {
+			if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				log.Error("http server failed", "event", "http_failed", "error", err.Error())
+			}
+		}()
+		defer func() {
+			sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = srv.Shutdown(sctx)
+		}()
+	}
+	t := time.NewTicker(retry)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			if _, err := store.Load(); err == nil {
+				log.Info("state available, starting", "event", "state_available")
+				return
+			}
+		}
+	}
 }

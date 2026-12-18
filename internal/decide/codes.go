@@ -91,6 +91,7 @@ var codes = map[string]Class{
 	"rpc":                        Page,
 	"state_conflict":             Page,
 	"state_save_failed":          Page,
+	"state_unavailable":          Page,
 	"reorg_detected":             Page,
 	"operator_log_truncated":     Page,
 	"operator_command_rejected":  Warn,
