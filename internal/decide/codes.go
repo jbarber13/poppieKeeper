@@ -87,9 +87,13 @@ var codes = map[string]Class{
 	"second_source_failed":       Warn,
 	"feed_not_entitled":          Warn,
 	"no_second_sources":          Page,
+	"stock_gate_off":             Warn,
+	"rpc":                        Page,
 	"state_conflict":             Page,
 	"state_save_failed":          Page,
 	"reorg_detected":             Page,
+	"operator_log_truncated":     Page,
+	"operator_command_rejected":  Warn,
 
 	// D21.
 	"emergency_pause_sent":         Page,

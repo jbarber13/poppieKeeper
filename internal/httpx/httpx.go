@@ -51,12 +51,28 @@ func (t *Transport) RoundTrip(r *http.Request) (*http.Response, error) {
 	return resp, nil
 }
 
+// errCrossHost refuses a redirect to another host: request headers (vendor
+// credentials) must never follow one.
+var errCrossHost = errors.New("cross-host redirect refused")
+
+func checkRedirect(req *http.Request, via []*http.Request) error {
+	if req.URL.Host != via[0].URL.Host || req.URL.Scheme != via[0].URL.Scheme {
+		return errCrossHost
+	}
+	if len(via) >= 10 {
+		return errors.New("too many redirects")
+	}
+	return nil
+}
+
 func redact(label string, err error) *Error {
 	var ne net.Error
 	var e *Error
 	var errno syscall.Errno
 	cause := "request failed"
 	switch {
+	case errors.Is(err, errCrossHost):
+		cause = errCrossHost.Error()
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, os.ErrDeadlineExceeded), errors.As(err, &ne) && ne.Timeout():
 		cause = "timeout"
 	case errors.Is(err, context.Canceled):
@@ -83,7 +99,7 @@ func New(label string, timeout time.Duration, attempts int) *Client {
 	base := http.DefaultTransport.(*http.Transport).Clone()
 	return &Client{
 		label:    label,
-		hc:       &http.Client{Timeout: timeout, Transport: &Transport{Label: label, Base: base}},
+		hc:       &http.Client{Timeout: timeout, Transport: &Transport{Label: label, Base: base}, CheckRedirect: checkRedirect},
 		attempts: max(1, attempts),
 		backoff:  500 * time.Millisecond,
 	}
@@ -101,7 +117,7 @@ func (c *Client) Do(req *http.Request) (*http.Response, error) {
 		last := !retry || attempt >= c.attempts
 		if err != nil {
 			e := redact(c.label, err)
-			if last || req.Context().Err() != nil {
+			if last || req.Context().Err() != nil || errors.Is(err, errCrossHost) {
 				return nil, e
 			}
 		} else if last || !retryable(resp.StatusCode) {

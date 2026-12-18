@@ -94,7 +94,8 @@ type Event struct {
 	Block   uint64
 	Tx      common.Hash
 	Index   uint
-	// Time is the block time (the log's blockTimestamp; zero if absent).
+	// Time is the block time (the log's blockTimestamp; zero if absent, which
+	// an executed action never is: Decode rejects it).
 	Time time.Time
 	// Action: created and executed carry the full action; cancelled only
 	// the ID.
@@ -139,6 +140,10 @@ func Decode(l types.Log) (ev Event, ok bool, err error) {
 		if ev.Type == EventActionCreated {
 			a.CreatedBlock = l.BlockNumber
 		} else {
+			// The gate times the split from the execution; never from time zero.
+			if ev.Time.IsZero() {
+				return ev, true, fmt.Errorf("log %s/%d: executed action without a block timestamp", l.TxHash.Hex(), l.Index)
+			}
 			a.ExecutedBlock, a.ExecutedTx, a.ExecutedAt = l.BlockNumber, l.TxHash, ev.Time
 		}
 		ev.Action = a

@@ -39,10 +39,15 @@ func fixture(t *testing.T, name string) []types.Log {
 	require.NoError(t, json.Unmarshal(raw, &f))
 	out := make([]types.Log, len(f.Logs))
 	for i, l := range f.Logs {
-		out[i] = types.Log{Address: l.Address, Topics: l.Topics, Data: l.Data, BlockNumber: uint64(l.BlockNumber), TxHash: l.TxHash, Index: uint(l.LogIndex)}
+		// The recorded logs carry no blockTimestamp; the follower fills it
+		// from the block header, so give each a stand-in.
+		out[i] = types.Log{Address: l.Address, Topics: l.Topics, Data: l.Data, BlockNumber: uint64(l.BlockNumber), TxHash: l.TxHash, Index: uint(l.LogIndex),
+			BlockTimestamp: fixtureTime}
 	}
 	return out
 }
+
+const fixtureTime = 1_790_000_000
 
 func decodeAll(t *testing.T, logs []types.Log) []Event {
 	t.Helper()
@@ -91,6 +96,19 @@ func TestDecodeRegistryFixture(t *testing.T) {
 	require.Equal(t, StatusExecuted, x.Action.Status)
 	require.Equal(t, uint64(521423727), x.Action.ExecutedBlock)
 	require.Equal(t, common.HexToHash("0xa966a8559d39134d83130612886c9b5c4302fa8d970248dbfa4252b8ca24def2"), x.Action.ExecutedTx)
+	require.Equal(t, time.Unix(fixtureTime, 0).UTC(), x.Action.ExecutedAt)
+
+	// Without a block timestamp an execution does not decode; a creation does.
+	for _, l := range fixture(t, "registry_logs.json") {
+		l.BlockTimestamp = 0
+		ev, ok, err := Decode(l)
+		require.True(t, ok)
+		if ev.Type == EventActionExecuted {
+			require.ErrorContains(t, err, "without a block timestamp")
+		} else {
+			require.NoError(t, err)
+		}
+	}
 
 	// rHON 2->1 executed twice under two action IDs (RE-4).
 	var hon []Action

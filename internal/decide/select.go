@@ -5,7 +5,6 @@ import (
 	"sort"
 	"strings"
 	"time"
-	_ "time/tzdata" // the regular-open check needs America/New_York in any container
 
 	"github.com/oku-trade/poppie/internal/datastreams"
 	"github.com/oku-trade/poppie/internal/profile"
@@ -38,16 +37,20 @@ type Policy struct {
 	// OpenGrace: after 09:30 ET a regular mid that predates the open is
 	// regular_open_pending rather than mid_stale for this long.
 	OpenGrace time.Duration
+	// MaxFutureSkew: a report dated further ahead of now is rejected.
+	MaxFutureSkew time.Duration
 }
 
 // PolicyFrom builds the Policy from the profile.
-func PolicyFrom(d profile.DataStreams) Policy {
+func PolicyFrom(p *profile.Profile) Policy {
+	d := p.DataStreams
 	return Policy{
-		ReportMaxAge: d.ReportMaxAge.Duration,
-		Regular:      SessionLimits{d.MidMaxAge.Regular.Duration, d.MaxSpread.Regular},
-		Extended:     SessionLimits{d.MidMaxAge.Extended.Duration, d.MaxSpread.Extended},
-		Overnight:    SessionLimits{d.MidMaxAge.Overnight.Duration, d.MaxSpread.Overnight},
-		OpenGrace:    d.RegularOpenGrace.Duration,
+		MaxFutureSkew: p.Keeper.MaxFutureSkew.Duration,
+		ReportMaxAge:  d.ReportMaxAge.Duration,
+		Regular:       SessionLimits{d.MidMaxAge.Regular.Duration, d.MaxSpread.Regular},
+		Extended:      SessionLimits{d.MidMaxAge.Extended.Duration, d.MaxSpread.Extended},
+		Overnight:     SessionLimits{d.MidMaxAge.Overnight.Duration, d.MaxSpread.Overnight},
+		OpenGrace:     d.RegularOpenGrace.Duration,
 	}
 }
 
@@ -118,20 +121,13 @@ func SessionFeeds(f profile.Feeds) []SessionFeed {
 	return out
 }
 
-func newYork() *time.Location {
-	l, err := time.LoadLocation("America/New_York")
-	if err != nil {
-		panic(err) // embedded by time/tzdata
-	}
-	return l
-}
-
 // rank orders in-session rejections; the most serious is reported.
 var rank = map[string]int{CodeZeroMid: 5, CodeWideSpread: 4, CodeMidStale: 3, CodeNoFreshPrimary: 2, CodeRegularOpenPending: 1}
 
-// failed reports a fetch failure (an unentitled feed is unreadable, not failed).
+// failed reports a fetch failure: anything but a report or an unentitled
+// feed (unreadable, not failed), including no status at all.
 func failed(s datastreams.Status) bool {
-	return s != datastreams.StatusOK && s != datastreams.StatusNotEntitled && s != ""
+	return s != datastreams.StatusOK && s != datastreams.StatusNotEntitled
 }
 
 // Select picks the report to price a name from (Chainlink's 24/5 guide):
@@ -139,7 +135,9 @@ func failed(s datastreams.Status) bool {
 // report, a non-zero mid that changed within the session limit and a
 // spread within limit. The passing feed whose mid changed last wins. A
 // fetch failure never reads as a closed market: when no feed passes or
-// fails a check, a failed feed makes the skip primary_unavailable.
+// fails a check, a failed feed makes the skip primary_unavailable. A feed
+// missing from results is a failed fetch, and so is a report dated more
+// than MaxFutureSkew ahead of now (now is taken after every read).
 func Select(feeds profile.Feeds, results map[string]datastreams.Result, now time.Time, p Policy) (datastreams.Report, SelectSkip) {
 	var best *datastreams.Report
 	var rejected, broken []string
@@ -148,6 +146,7 @@ func Select(feeds profile.Feeds, results map[string]datastreams.Result, now time
 	for _, sf := range SessionFeeds(feeds) {
 		res, ok := results[datastreams.Normalize(sf.ID)]
 		if !ok {
+			broken = append(broken, fmt.Sprintf("%s: no result", sf.Role))
 			continue
 		}
 		if failed(res.Status) {
@@ -158,6 +157,11 @@ func Select(feeds profile.Feeds, results map[string]datastreams.Result, now time
 			continue
 		}
 		u := res.Report
+		if limit := now.Add(p.MaxFutureSkew); u.Observed.After(limit) || u.LastSeen.After(limit) {
+			broken = append(broken, fmt.Sprintf("%s: rejected (report dated in the future: observed %s, mid %s, now %s)", sf.Role,
+				u.Observed.UTC().Format(time.RFC3339), u.LastSeen.UTC().Format(time.RFC3339Nano), now.UTC().Format(time.RFC3339)))
+			continue
+		}
 		if u.Session == datastreams.SessionUnknown {
 			unknown = true
 			continue
@@ -212,7 +216,7 @@ func check(sf SessionFeed, u datastreams.Report, now time.Time, p Policy) (code,
 		if u.LastSeen.IsZero() {
 			return CodeMidStale, "no mid update time in report"
 		}
-		ny := newYork()
+		ny := datastreams.NewYork
 		t := now.In(ny)
 		open := time.Date(t.Year(), t.Month(), t.Day(), 9, 30, 0, 0, ny)
 		if p.OpenGrace > 0 && u.Session == datastreams.SessionRegular && (sf.Role == RoleRegular || sf.Role == RoleAllHours) &&

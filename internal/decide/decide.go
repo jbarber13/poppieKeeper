@@ -45,6 +45,10 @@ const (
 	CodeSourcesDown      = "second_sources_unavailable"
 	CodeSourceFailed     = "second_source_failed"
 	CodeFeedNotEntitled  = "feed_not_entitled"
+	CodeNoSecondSources  = "no_second_sources"
+	CodeStockGateOff     = "stock_gate_off"
+	// CodeRPC is a run-level read that came back incomplete.
+	CodeRPC = "rpc"
 )
 
 var one18 = uint256.NewInt(1_000_000_000_000_000_000)
@@ -63,11 +67,13 @@ type Snapshot struct {
 	Balance      *big.Int       // signer balance (wei)
 	Sequencer    Sequencer
 	AnchorWindow uint64 // oracle anchorWindow (s)
-	// Oracle holds getAssetConfig per asset address (missing: not configured).
+	// Oracle holds getAssetConfig per profile asset address; an asset
+	// missing from it is a failed read.
 	Oracle map[common.Address]OracleAsset
 	// Issuers holds each issuer's Read result, by issuer name.
 	Issuers map[string]any
-	// Streams holds the Data Streams result per requested feed ID.
+	// Streams holds the Data Streams result per requested feed ID; a feed
+	// missing from it is a failed fetch.
 	Streams map[string]datastreams.Result
 	// Quotes per source and ticker; Sources lists every configured source,
 	// SourcesDown those that failed as a whole.
@@ -82,7 +88,8 @@ type Input struct {
 	Issuers  *issuer.Registry
 	Snapshot Snapshot
 	State    *state.State
-	Now      time.Time
+	// Now is taken after every read of the cycle completed.
+	Now time.Time
 }
 
 // Decision is one name's outcome.
@@ -95,6 +102,8 @@ type Decision struct {
 	Code       string       // skip code
 	Reason     string
 	Class      Class
+	// Block is the pinned block the push was decided at.
+	Block uint64
 	// OnPush records issuer state once the push lands.
 	OnPush func(*state.State)
 }
@@ -135,9 +144,9 @@ func (o Output) Pushes() []Decision {
 	return out
 }
 
-// Run decides one cycle. Failures are recorded in the returned state's
-// halt streak; the caller records success after a chunk lands (or failure
-// when none does).
+// Run decides one cycle. A run-level failure (Output.Failure) other than
+// halted is already counted in the returned state's halt streak. Otherwise
+// the caller submits the pushes and closes the cycle with Settle.
 func Run(in Input) Output {
 	p, snap, now := in.Profile, in.Snapshot, in.Now
 	out := Output{State: in.State.Clone()}
@@ -168,27 +177,38 @@ func Run(in Input) Output {
 	if snap.Balance.Cmp(p.Keeper.BalanceWarnWei.Int) < 0 {
 		alert(CodeBalanceLow, "", fmt.Sprintf("keeper balance %s wei below %s", snap.Balance, p.Keeper.BalanceWarnWei))
 	}
-	if lag := now.Sub(snap.Block.Time); lag > p.Keeper.MaxHeadLag.Duration {
-		return fail(CodeStaleHead, fmt.Sprintf("block %d is %s behind wall clock (limit %s)", snap.Block.Number, lag.Round(time.Second), p.Keeper.MaxHeadLag))
+	if p.StockGate.Off {
+		alert(CodeStockGateOff, "", "stock gate off: D11 is not enforced, names are priced on Data Streams alone with no second-source check, in every session")
+	} else if len(snap.Sources) == 0 {
+		return fail(CodeNoSecondSources, "no second price source configured and the stock gate is on (D11)")
 	}
-
-	// Sequencer gate: nothing is priced; streaks are untouched.
-	if why, code := sequencer(snap.Sequencer, now, p.Keeper.SequencerGrace.Duration); code != "" {
-		alert(code, "", why)
-		for _, a := range p.Assets {
-			out.Decisions = append(out.Decisions, Decision{Label: a.Label, Asset: a.Address, Code: code, Reason: why, Class: ClassOf(code)})
+	var missing []string
+	for _, a := range p.Assets {
+		if _, ok := snap.Oracle[a.Address]; !ok {
+			missing = append(missing, a.Label)
 		}
-		return out
+	}
+	if len(missing) > 0 {
+		return fail(CodeRPC, "oracle read returned no config for "+strings.Join(missing, ","))
 	}
 
-	if f := primaryDown(snap.Streams); f != "" {
+	// A stale head (no new blocks, for example a sequencer outage) and the
+	// sequencer gate price nothing and touch no streak; neither is a run failure.
+	if lag := now.Sub(snap.Block.Time); lag > p.Keeper.MaxHeadLag.Duration {
+		return gated(out, p, CodeStaleHead, fmt.Sprintf("block %d is %s behind wall clock (limit %s)", snap.Block.Number, lag.Round(time.Second), p.Keeper.MaxHeadLag))
+	}
+	if why, code := sequencer(snap.Sequencer, now, p.Keeper.SequencerGrace.Duration); code != "" {
+		return gated(out, p, code, why)
+	}
+
+	if f := primaryDown(p.Assets, snap.Oracle, snap.Streams); f != "" {
 		return fail(CodePrimaryUnavailable, f)
 	}
 	if n := countStatus(snap.Streams, datastreams.StatusNotEntitled); n > 0 {
 		alert(CodeFeedNotEntitled, "", fmt.Sprintf("%d of %d Data Streams feeds not entitled", n, len(snap.Streams)))
 	}
 
-	policy := PolicyFrom(p.DataStreams)
+	policy := PolicyFrom(p)
 	priceable := 0
 	var boot []string
 	for _, a := range p.Assets {
@@ -221,6 +241,31 @@ func Run(in Input) Output {
 	return out
 }
 
+// gated skips every name with code and alerts once.
+func gated(out Output, p *profile.Profile, code, why string) Output {
+	out.Alerts = append(out.Alerts, Alert{Code: code, Class: ClassOf(code), Detail: why})
+	for _, a := range p.Assets {
+		out.Decisions = append(out.Decisions, Decision{Label: a.Label, Asset: a.Address, Code: code, Reason: why, Class: ClassOf(code)})
+	}
+	return out
+}
+
+// Settle closes a cycle Run did not fail (K-44): it fails only when names
+// were priced and no chunk landed; otherwise (nothing priced, or at least
+// one chunk landed) it resets the halt streak.
+func Settle(st *state.State, p *profile.Profile, priced, landed int, now time.Time) (*Failure, []Alert) {
+	if priced == 0 || landed > 0 {
+		st.RecordSuccess()
+		return nil, nil
+	}
+	f := &Failure{Code: CodeChunkFailed, Reason: fmt.Sprintf("no chunk landed (%d names priced)", priced)}
+	alerts := []Alert{{Code: f.Code, Class: Page, Detail: f.Reason}}
+	if st.RecordFailure(f.Code+": "+f.Reason, now, p.Keeper.HaltFailureStreak) {
+		alerts = append(alerts, Alert{Code: CodeHaltTripped, Class: ClassOf(CodeHaltTripped), Detail: st.Halt.Reason})
+	}
+	return f, alerts
+}
+
 func sequencer(s Sequencer, now time.Time, grace time.Duration) (why, code string) {
 	switch {
 	case s.Down:
@@ -234,14 +279,28 @@ func sequencer(s Sequencer, now time.Time, grace time.Duration) (why, code strin
 	return "", ""
 }
 
-// primaryDown describes a cycle where every Data Streams fetch failed.
-func primaryDown(res map[string]datastreams.Result) string {
-	if len(res) == 0 || countStatus(res, datastreams.StatusOK) > 0 {
-		return ""
+// primaryDown describes a cycle where no feed of any configured asset has a
+// report: every fetch failed, or the results are missing.
+func primaryDown(assets []profile.Asset, oracle map[common.Address]OracleAsset, res map[string]datastreams.Result) string {
+	by := map[string]int{}
+	for _, a := range assets {
+		if !oracle[a.Address].Configured {
+			continue
+		}
+		for _, id := range a.Feeds.All() {
+			r, ok := res[datastreams.Normalize(id)]
+			switch {
+			case !ok || r.Status == "":
+				by["missing"]++
+			case r.Status == datastreams.StatusOK:
+				return ""
+			default:
+				by[string(r.Status)]++
+			}
+		}
 	}
-	by := map[datastreams.Status]int{}
-	for _, r := range res {
-		by[r.Status]++
+	if len(by) == 0 {
+		return ""
 	}
 	var parts []string
 	for s, n := range by {
@@ -270,8 +329,8 @@ func decideName(in Input, st *state.State, a profile.Asset, policy Policy) (Deci
 		d.Code, d.Reason, d.Class = code, reason, ClassOf(code)
 		return d, alerts
 	}
-	os, ok := snap.Oracle[a.Address]
-	if !ok || !os.Configured {
+	os := snap.Oracle[a.Address] // Run checked every asset was read
+	if !os.Configured {
 		return skip(CodeNotConfigured, "asset not configured on the oracle")
 	}
 	// An oracle pause (D21 or admin) holds the name until an operator
@@ -300,25 +359,26 @@ func decideName(in Input, st *state.State, a profile.Asset, policy Policy) (Deci
 
 	best, sel := Select(a.Feeds, snap.Streams, now, policy)
 	if sel.Code != "" {
-		if sel.InSession() {
-			if _, covered := p.StockGate.Sessions[GateSession(sel.Session)]; !covered {
-				// A session the keeper does not price: the planned skip wins.
-				return skip(CodeNoSecondSourceConfig, fmt.Sprintf("no second source configured for %s session (Data Streams: %s)", GateSession(sel.Session), sel.Reason))
-			}
+		// A session the keeper does not price: the planned skip wins over
+		// a failed check or a failed fetch of that session's feed.
+		if sel.Session != "" && (sel.InSession() || sel.Code == CodePrimaryUnavailable) && !p.StockGate.Prices(GateSession(sel.Session)) {
+			return skip(CodeNoSecondSourceConfig, fmt.Sprintf("no second source configured for %s session (Data Streams: %s: %s)", GateSession(sel.Session), sel.Code, sel.Reason))
 		}
 		return skip(sel.Code, sel.Reason)
 	}
 	session := GateSession(best.Session)
 
-	sq := map[string]quotes.Quote{}
-	for src, m := range snap.Quotes {
-		if q, ok := m[strings.ToUpper(a.Ticker)]; ok {
-			sq[src] = q
+	if !p.StockGate.Off {
+		sq := map[string]quotes.Quote{}
+		for src, m := range snap.Quotes {
+			if q, ok := m[strings.ToUpper(a.Ticker)]; ok {
+				sq[src] = q
+			}
 		}
-	}
-	if code, why := Stock(p.StockGate, StockInput{Ticker: a.Ticker, Primary: toFloat(best.Mid), Session: session, Now: now,
-		MaxSkew: p.Keeper.MaxFutureSkew.Duration, Quotes: sq, Sources: snap.Sources}); code != "" {
-		return skip(code, fmt.Sprintf("%s [%s session, %s]", why, session, best.Session))
+		if code, why := Stock(p.StockGate, StockInput{Ticker: a.Ticker, Primary: datastreams.Float18(best.Mid), Session: session, Now: now,
+			MaxSkew: p.Keeper.MaxFutureSkew.Duration, Quotes: sq, Sources: snap.Sources}); code != "" {
+			return skip(code, fmt.Sprintf("%s [%s session, %s]", why, session, best.Session))
+		}
 	}
 
 	v := is.Gate(issuer.GateInput{Asset: a, Snapshot: snap.Issuers[is.Name()], State: st, LastPrice: os.LastPrice,
@@ -346,7 +406,7 @@ func decideName(in Input, st *state.State, a profile.Asset, policy Policy) (Deci
 		return skip(CodeGuardSkip, fmt.Sprintf("%s: per-push %d bps (cap %d), cumulative %d bps (cap %d); last %s new %s",
 			g.Reason, g.PerPushBps, os.BreakerBps, g.CumulativeBps, os.CumulativeCapBps, os.LastPrice.Dec(), price.Dec()))
 	}
-	d.Push, d.Price, d.Multiplier, d.OnPush = true, price, v.Multiplier, v.OnPush
+	d.Push, d.Price, d.Multiplier, d.OnPush, d.Block = true, price, v.Multiplier, v.OnPush, snap.Block.Number
 	return d, alerts
 }
 
@@ -368,10 +428,12 @@ func recordSkip(st *state.State, p *profile.Profile, d *Decision, now time.Time)
 	return []Alert{al}
 }
 
-// Landed records a push that landed at block.
-func Landed(st *state.State, d Decision, block uint64, now time.Time) {
+// Landed records a push that landed. The push block is the pinned block the
+// multiplier was read at (d.Block), not the landing block: an execution
+// between the two must still count as after the push.
+func Landed(st *state.State, d Decision, now time.Time) {
 	n := st.Name(d.Label)
-	n.LastMultiplier, n.LastPushTime, n.LastPushPrice, n.LastPushBlock = d.Multiplier.Dec(), now, d.Price.Dec(), block
+	n.LastMultiplier, n.LastPushTime, n.LastPushPrice, n.LastPushBlock = d.Multiplier.Dec(), now, d.Price.Dec(), d.Block
 	n.SkipStreak, n.LastSkipCode = 0, ""
 	if d.OnPush != nil {
 		d.OnPush(st)
@@ -382,9 +444,4 @@ func Landed(st *state.State, d Decision, block uint64, now time.Time) {
 func SubmitSkip(st *state.State, p *profile.Profile, d Decision, code, reason string, now time.Time) []Alert {
 	d.Push, d.Code, d.Reason, d.Class = false, code, reason, ClassOf(code)
 	return recordSkip(st, p, &d, now)
-}
-
-func toFloat(v *uint256.Int) float64 {
-	f, _ := new(big.Float).Quo(new(big.Float).SetInt(v.ToBig()), big.NewFloat(1e18)).Float64()
-	return f
 }

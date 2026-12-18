@@ -113,11 +113,9 @@ func (s *Store) Save(st *State, now time.Time) error {
 	next := *st
 	next.Generation++
 	next.UpdatedAt = now.UTC()
-	if err := s.write(&next); err != nil {
-		return err
-	}
-	st.Generation, st.UpdatedAt = next.Generation, next.UpdatedAt
-	return nil
+	// Once the rename lands the file holds next, whatever the directory
+	// sync then says: st must follow it, or the next save is a false conflict.
+	return s.write(&next, func() { st.Generation, st.UpdatedAt = next.Generation, next.UpdatedAt })
 }
 
 // Init creates the first state. It refuses without an acknowledgement, an
@@ -141,14 +139,15 @@ func (s *Store) Init(ackBootstrap bool, operator, reason string, now time.Time) 
 	}
 	st := New(s.profile, Init{Operator: operator, Reason: reason, At: now.UTC()})
 	st.Generation, st.UpdatedAt = 1, now.UTC()
-	if err := s.write(st); err != nil {
+	if err := s.write(st, func() {}); err != nil {
 		return nil, err
 	}
 	return st, nil
 }
 
-// write replaces state.json atomically: unique temp file, fsync, rename, fsync dir.
-func (s *Store) write(st *State) error {
+// write replaces state.json atomically: unique temp file, fsync, rename,
+// fsync dir. renamed runs right after the rename.
+func (s *Store) write(st *State, renamed func()) error {
 	raw, err := json.MarshalIndent(st, "", "  ")
 	if err != nil {
 		return err
@@ -172,6 +171,7 @@ func (s *Store) write(st *State) error {
 	if err := os.Rename(tmp.Name(), s.path("state.json")); err != nil {
 		return err
 	}
+	renamed()
 	return syncDir(s.dir)
 }
 

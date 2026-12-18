@@ -119,10 +119,56 @@ type Fractions struct {
 	Overnight float64 `json:"overnight"`
 }
 
-// StockGate is the second-source gate per session ("regular", "extended",
-// "overnight"). A session without an entry is not priced.
+// StockGate is the second-source gate (D11) per session ("regular",
+// "extended", "overnight"). A session without an entry is not priced.
+//
+// The profile value "off" (`"stock_gate": "off"`) turns the gate off: every
+// session is priced on Data Streams alone and D11 is not enforced. Only the
+// test tier may set it.
 type StockGate struct {
+	Off      bool                    `json:"-"`
 	Sessions map[string]StockSession `json:"sessions"`
+}
+
+// StockGateOff is the profile value that turns the stock gate off.
+const StockGateOff = "off"
+
+func (g StockGate) MarshalJSON() ([]byte, error) {
+	if g.Off {
+		return json.Marshal(StockGateOff)
+	}
+	type plain StockGate
+	return json.Marshal(plain(g))
+}
+
+func (g *StockGate) UnmarshalJSON(b []byte) error {
+	var s string
+	if json.Unmarshal(b, &s) == nil {
+		if s != StockGateOff {
+			return fmt.Errorf("stock_gate: %q: want %q or an object with sessions", s, StockGateOff)
+		}
+		*g = StockGate{Off: true}
+		return nil
+	}
+	type plain StockGate
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	var v plain
+	if err := dec.Decode(&v); err != nil {
+		return fmt.Errorf("stock_gate: %w", err)
+	}
+	*g = StockGate(v)
+	return nil
+}
+
+// Prices reports whether the keeper prices a session: every session with
+// the gate off, else the sessions the gate covers.
+func (g StockGate) Prices(session string) bool {
+	if g.Off {
+		return true
+	}
+	_, ok := g.Sessions[session]
+	return ok
 }
 
 // StockSession is one session's tolerance and quote age.
@@ -325,8 +371,14 @@ func (p *Profile) Validate() error {
 			bad("%s must be a fraction in (0, 1)", f)
 		}
 	}
-	if _, ok := p.StockGate.Sessions["regular"]; !ok {
-		bad("stock_gate.sessions.regular is required")
+	switch {
+	case p.StockGate.Off && p.Tier == TierProduction:
+		bad("stock_gate %q is not allowed in the production tier (D11)", StockGateOff)
+	case p.StockGate.Off:
+	default:
+		if _, ok := p.StockGate.Sessions["regular"]; !ok {
+			bad("stock_gate.sessions.regular is required")
+		}
 	}
 	for s, v := range p.StockGate.Sessions {
 		if s != "regular" && s != "extended" && s != "overnight" {

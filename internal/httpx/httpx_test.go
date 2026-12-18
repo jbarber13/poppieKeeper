@@ -115,3 +115,39 @@ func TestHeadersSent(t *testing.T) {
 	_, err := New("v", time.Second, 1).GetJSON(context.Background(), srv.URL, http.Header{"Authorization": {"Bearer k"}}, &map[string]any{})
 	require.NoError(t, err)
 }
+
+// A redirect to another host is refused before any request reaches it, so
+// credentials in headers never follow; a same-host redirect is followed.
+func TestCrossHostRedirectRefused(t *testing.T) {
+	var reached atomic.Int32
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reached.Add(1)
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer other.Close()
+	var n atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n.Add(1)
+		switch r.URL.Path {
+		case "/away":
+			http.Redirect(w, r, other.URL+"/steal", http.StatusFound)
+		case "/here":
+			http.Redirect(w, r, "/ok", http.StatusFound)
+		default:
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		}
+	}))
+	defer srv.Close()
+	h := http.Header{"X-Authorization-Signature-SHA256": {secret}}
+	c := fast(New("v", time.Second, 3))
+	_, err := c.GetJSON(context.Background(), srv.URL+"/away", h, &map[string]any{})
+	require.EqualError(t, err, "v: cross-host redirect refused")
+	require.Zero(t, reached.Load())
+	require.Equal(t, int32(1), n.Load(), "not retried")
+
+	var out struct{ OK bool }
+	status, err := c.GetJSON(context.Background(), srv.URL+"/here", h, &out)
+	require.NoError(t, err)
+	require.Equal(t, 200, status)
+	require.True(t, out.OK)
+}

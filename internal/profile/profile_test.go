@@ -3,6 +3,7 @@ package profile
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"math/big"
 	"os"
 	"strings"
@@ -40,8 +41,50 @@ func TestEmbeddedArbitrumC(t *testing.T) {
 	}
 	_, ok = p.Asset("rUSO")
 	require.False(t, ok, "retired")
-	_, ok = p.StockGate.Sessions["overnight"]
-	require.False(t, ok, "overnight is not priced")
+	require.True(t, p.StockGate.Off, "the test deployment has no second source")
+	require.True(t, p.StockGate.Prices("overnight"))
+}
+
+// gated is a stock gate with regular and extended sessions.
+func gated() StockGate {
+	return StockGate{Sessions: map[string]StockSession{
+		"regular":  {Tolerance: 0.02, MaxQuoteAge: Duration{5 * time.Minute}},
+		"extended": {Tolerance: 0.03, MaxQuoteAge: Duration{15 * time.Minute}},
+	}}
+}
+
+func TestStockGateOff(t *testing.T) {
+	raw, err := os.ReadFile("profiles/arbitrum-c.json")
+	require.NoError(t, err)
+	require.Contains(t, string(raw), `"stock_gate": "off"`)
+
+	// Only the literal "off" or an object.
+	_, err = Parse([]byte(strings.Replace(string(raw), `"stock_gate": "off"`, `"stock_gate": "on"`, 1)))
+	require.ErrorContains(t, err, `want "off"`)
+	_, err = Parse([]byte(strings.Replace(string(raw), `"stock_gate": "off"`, `"stock_gate": {"sessions": {"regular": {"tolerance": 0.02, "max_quote_age": "5m"}}, "mode": "off"}`, 1)))
+	require.ErrorContains(t, err, "unknown field")
+	on, err := Parse([]byte(strings.Replace(string(raw), `"stock_gate": "off"`, `"stock_gate": {"sessions": {"regular": {"tolerance": 0.02, "max_quote_age": "5m"}}}`, 1)))
+	require.NoError(t, err)
+	require.False(t, on.StockGate.Off)
+	require.True(t, on.StockGate.Prices("regular"))
+	require.False(t, on.StockGate.Prices("overnight"))
+
+	// Refused in production.
+	p, err := Load("arbitrum-c")
+	require.NoError(t, err)
+	p.Tier = TierProduction
+	require.ErrorContains(t, p.Validate(), `stock_gate "off" is not allowed in the production tier`)
+	p.StockGate = gated()
+	require.NoError(t, p.Validate())
+
+	// Round trip.
+	for _, g := range []StockGate{{Off: true}, gated()} {
+		b, err := json.Marshal(g)
+		require.NoError(t, err)
+		var back StockGate
+		require.NoError(t, json.Unmarshal(b, &back))
+		require.Equal(t, g, back)
+	}
 }
 
 func TestLoadRejectsUnknownAndUnsafeNames(t *testing.T) {
@@ -83,13 +126,17 @@ func TestValidationRules(t *testing.T) {
 		{"warn below floor", func(p *Profile) { p.Keeper.BalanceWarnWei = Wei{big.NewInt(1)} }, "balance_warn_wei must be at least"},
 		{"spread", func(p *Profile) { p.DataStreams.MaxSpread.Regular = 1.5 }, "max_spread.regular"},
 		{"pauses", func(p *Profile) { p.D21.MaxPausesPerHour = 0 }, "max_pauses_per_hour"},
-		{"stock regular", func(p *Profile) { delete(p.StockGate.Sessions, "regular") }, "stock_gate.sessions.regular is required"},
+		{"stock regular", func(p *Profile) { p.StockGate = gated(); delete(p.StockGate.Sessions, "regular") }, "stock_gate.sessions.regular is required"},
 		{"stock tolerance", func(p *Profile) {
+			p.StockGate = gated()
 			s := p.StockGate.Sessions["extended"]
 			s.Tolerance = 0
 			p.StockGate.Sessions["extended"] = s
 		}, "extended.tolerance"},
-		{"stock session name", func(p *Profile) { p.StockGate.Sessions["weekend"] = p.StockGate.Sessions["regular"] }, "weekend: unknown session"},
+		{"stock session name", func(p *Profile) {
+			p.StockGate = gated()
+			p.StockGate.Sessions["weekend"] = p.StockGate.Sessions["regular"]
+		}, "weekend: unknown session"},
 		{"no assets", func(p *Profile) { p.Assets = nil }, "assets: none"},
 		{"duplicate label", func(p *Profile) { p.Assets[1].Label = p.Assets[0].Label }, "duplicate label"},
 		{"duplicate address", func(p *Profile) { p.Assets[1].Address = p.Assets[0].Address }, "duplicate address"},

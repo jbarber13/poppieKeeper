@@ -116,6 +116,18 @@ func (c *Client) BlockAt(ctx context.Context, n uint64) (issuer.Block, error) {
 	return h.block(), err
 }
 
+// BlockByHash returns the block with hash h.
+func (c *Client) BlockByHash(ctx context.Context, h common.Hash) (issuer.Block, error) {
+	var hd *header
+	if err := c.rpc.CallContext(ctx, &hd, "eth_getBlockByHash", h, false); err != nil {
+		return issuer.Block{}, fmt.Errorf("rpc: block %s: %w", h.Hex(), err)
+	}
+	if hd == nil {
+		return issuer.Block{}, fmt.Errorf("rpc: block %s: %w", h.Hex(), ErrNoBlock)
+	}
+	return hd.block(), nil
+}
+
 // Safe returns the newest block the keeper treats as settled: head minus the
 // profile's pin depth.
 func (c *Client) Safe(ctx context.Context) (issuer.Block, error) {

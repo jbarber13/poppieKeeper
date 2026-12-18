@@ -33,3 +33,30 @@ func TestRegistry(t *testing.T) {
 	require.ErrorContains(t, r.Check([]profile.Asset{{Label: "b", Issuer: "backed"}}), "asset b")
 	require.Len(t, r.All(), 1)
 }
+
+// seen records the follower cursor each Apply saw.
+type seen struct {
+	named
+	at *[]uint64
+}
+
+func (s seen) Apply(st *state.State, _ []types.Log, _ Block) []Alert {
+	*s.at = append(*s.at, st.Follower.Number)
+	return []Alert{{Code: string(s.named)}}
+}
+
+// One cursor: every issuer applies a batch against the same cursor, which
+// advances once after all of them, and never backwards.
+func TestRegistryApplyAdvancesTheOneCursor(t *testing.T) {
+	var at []uint64
+	r, err := NewRegistry(seen{"a", &at}, seen{"b", &at})
+	require.NoError(t, err)
+	st := state.New("p", state.Init{})
+	st.Follower = state.Cursor{Number: 10}
+	al := r.Apply(st, nil, Block{Number: 20, Hash: [32]byte{2}})
+	require.Equal(t, []uint64{10, 10}, at)
+	require.Len(t, al, 2)
+	require.Equal(t, state.Cursor{Number: 20, Hash: [32]byte{2}}, st.Follower)
+	r.Apply(st, nil, Block{Number: 15})
+	require.Equal(t, uint64(20), st.Follower.Number)
+}

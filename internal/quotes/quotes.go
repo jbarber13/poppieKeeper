@@ -12,8 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
-	_ "time/tzdata" // America/New_York in any container
 
+	"github.com/oku-trade/poppie/internal/datastreams"
 	"github.com/oku-trade/poppie/internal/httpx"
 )
 
@@ -37,14 +37,6 @@ type Quote struct {
 type Source interface {
 	Name() string
 	Quotes(ctx context.Context, tickers []string) (map[string]Quote, error)
-}
-
-func newYork() *time.Location {
-	l, err := time.LoadLocation("America/New_York")
-	if err != nil {
-		panic(err) // embedded by time/tzdata
-	}
-	return l
 }
 
 // AlphaVantage reads REALTIME_BULK_QUOTES (up to 100 symbols per call).
@@ -77,7 +69,7 @@ type avBulk struct {
 }
 
 func (a *AlphaVantage) Quotes(ctx context.Context, tickers []string) (map[string]Quote, error) {
-	ny := newYork()
+	ny := datastreams.NewYork
 	out := map[string]Quote{}
 	for start := 0; start < len(tickers); start += 100 {
 		end := min(start+100, len(tickers))

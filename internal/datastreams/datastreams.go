@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	_ "time/tzdata" // America/New_York in any container
 
 	"github.com/holiman/uint256"
 
@@ -35,9 +36,24 @@ const (
 	StatusDecodeError Status = "decode_error" // malformed response or report
 	StatusNoReport    Status = "no_report"    // 404 or an empty report
 	// StatusRejected: the report decoded but is not bound to the request
-	// (another feed ID) or is dated in the future.
+	// (another feed ID).
 	StatusRejected Status = "rejected"
 )
+
+// NewYork is the America/New_York location, from the embedded tz database.
+var NewYork = func() *time.Location {
+	l, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		panic(err)
+	}
+	return l
+}()
+
+// Float18 converts an 18-decimal fixed-point value to float64.
+func Float18(v *uint256.Int) float64 {
+	f, _ := new(big.Float).Quo(new(big.Float).SetInt(v.ToBig()), big.NewFloat(1e18)).Float64()
+	return f
+}
 
 // Session is the normalized market session.
 type Session string
@@ -96,24 +112,24 @@ type Client struct {
 	base, user, secret string
 	http               *httpx.Client
 	workers            int
-	maxSkew            time.Duration
 }
 
-// New returns a client for the production endpoint. maxSkew bounds how far
-// a report may be dated ahead of now.
-func New(user, secret string, workers int, maxSkew time.Duration) *Client {
-	return NewAt(BaseURL, user, secret, workers, maxSkew)
+// New returns a client for the production endpoint.
+func New(user, secret string, workers int) *Client {
+	return NewAt(BaseURL, user, secret, workers)
 }
 
 // NewAt is New against another base URL (tests only).
-func NewAt(base, user, secret string, workers int, maxSkew time.Duration) *Client {
+func NewAt(base, user, secret string, workers int) *Client {
 	return &Client{base: strings.TrimRight(base, "/"), user: user, secret: secret,
-		http: httpx.New("data-streams", 15*time.Second, 3), workers: max(1, workers), maxSkew: maxSkew}
+		http: httpx.New("data-streams", 15*time.Second, 3), workers: max(1, workers)}
 }
 
 // Fetch fetches the latest report of every feed, workers at a time. The
-// result has one entry per requested feed (lowercase key).
-func (c *Client) Fetch(ctx context.Context, feedIDs []string, now time.Time) map[string]Result {
+// result has one entry per requested feed (lowercase key). Reports are not
+// checked against the clock here: the caller does that with a time taken
+// after every read of the cycle completed.
+func (c *Client) Fetch(ctx context.Context, feedIDs []string) map[string]Result {
 	out := make(map[string]Result, len(feedIDs))
 	var mu sync.Mutex
 	var wg sync.WaitGroup
@@ -132,7 +148,7 @@ func (c *Client) Fetch(ctx context.Context, feedIDs []string, now time.Time) map
 		go func() {
 			defer wg.Done()
 			defer func() { <-sem }()
-			r := c.fetchOne(ctx, id, now)
+			r := c.fetchOne(ctx, id)
 			mu.Lock()
 			out[id] = r
 			mu.Unlock()
@@ -149,7 +165,7 @@ type latestResponse struct {
 	} `json:"report"`
 }
 
-func (c *Client) fetchOne(ctx context.Context, feedID string, now time.Time) Result {
+func (c *Client) fetchOne(ctx context.Context, feedID string) Result {
 	path := "/api/v1/reports/latest?feedID=" + feedID
 	ts := strconv.FormatInt(time.Now().UnixMilli(), 10)
 	empty := sha256.Sum256(nil)
@@ -176,22 +192,17 @@ func (c *Client) fetchOne(ctx context.Context, feedID string, now time.Time) Res
 	case resp.Report.FullReport == "":
 		return Result{Status: StatusNoReport, Detail: "empty report"}
 	}
-	return c.check(feedID, resp.Report.FullReport, now)
+	return check(feedID, resp.Report.FullReport)
 }
 
-// check decodes a fullReport and binds it to the requested feed and to now.
-func (c *Client) check(feedID, fullReport string, now time.Time) Result {
+// check decodes a fullReport and binds it to the requested feed.
+func check(feedID, fullReport string) Result {
 	r, err := Decode(feedID, fullReport)
 	if err != nil {
 		return Result{Status: StatusDecodeError, Detail: err.Error()}
 	}
 	if r.FeedID != Normalize(feedID) {
 		return Result{Status: StatusRejected, Detail: fmt.Sprintf("report is for feed %s", r.FeedID)}
-	}
-	limit := now.Add(c.maxSkew)
-	if r.Observed.After(limit) || r.LastSeen.After(limit) {
-		return Result{Status: StatusRejected, Detail: fmt.Sprintf("report dated in the future (observed %s, mid %s, now %s)",
-			r.Observed.UTC().Format(time.RFC3339), r.LastSeen.UTC().Format(time.RFC3339Nano), now.UTC().Format(time.RFC3339))}
 	}
 	return Result{Status: StatusOK, Report: r}
 }

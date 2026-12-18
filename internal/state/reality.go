@@ -61,10 +61,9 @@ type RealityTrip struct {
 	Detail string         `json:"detail"`
 }
 
-// RealityBook is the Reality registry view.
+// RealityBook is the Reality registry view. It holds logs up to the
+// follower cursor (State.Follower).
 type RealityBook struct {
-	// Cursor is the last block applied (inclusive).
-	Cursor  uint64                         `json:"cursor"`
 	Actions map[common.Hash]*RealityAction `json:"actions"` // Rebase actions only
 	Trips   []RealityTrip                  `json:"trips,omitempty"`
 	// Consumed: executed actions already used to explain an accepted step.

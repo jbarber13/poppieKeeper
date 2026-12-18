@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -28,6 +29,18 @@ const (
 	OpCalendarUnuse = "calendar-unuse" // key
 )
 
+// Alert codes for the operator log.
+const (
+	// CodeOplogTruncated: operator.log is shorter than the applied offset;
+	// the service stops applying until a person repairs it.
+	CodeOplogTruncated = "operator_log_truncated"
+	// CodeCommandRejected: an entry was recorded but not applied.
+	CodeCommandRejected = "operator_command_rejected"
+)
+
+// ErrOplogTruncated is ReadOps on a log shorter than the applied offset.
+var ErrOplogTruncated = errors.New("operator.log is shorter than the applied offset (truncated or replaced)")
+
 // Op is one operator command line in operator.log.
 type Op struct {
 	Op       string            `json:"op"`
@@ -45,12 +58,13 @@ type Entry struct {
 	Err error
 }
 
-// AppendOp appends op to operator.log under the state lock.
-func (s *Store) AppendOp(op Op) error {
+// AppendOp appends op to operator.log under the state lock. labels are the
+// profile's asset labels, which label arguments must name.
+func (s *Store) AppendOp(op Op, labels []string) error {
 	if op.Operator == "" || op.Reason == "" {
 		return errors.New("operator commands need --operator and --reason")
 	}
-	if err := checkOp(op); err != nil {
+	if err := checkOp(op, labels); err != nil {
 		return err
 	}
 	line, err := json.Marshal(op)
@@ -62,9 +76,23 @@ func (s *Store) AppendOp(op Op) error {
 		return err
 	}
 	defer unlock()
-	f, err := os.OpenFile(s.path("operator.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	f, err := os.OpenFile(s.path("operator.log"), os.O_CREATE|os.O_APPEND|os.O_RDWR, 0o600)
 	if err != nil {
 		return err
+	}
+	// A partial last line (a writer that died) must not swallow this entry.
+	if fi, err := f.Stat(); err != nil {
+		f.Close()
+		return err
+	} else if fi.Size() > 0 {
+		last := make([]byte, 1)
+		if _, err := f.ReadAt(last, fi.Size()-1); err != nil {
+			f.Close()
+			return err
+		}
+		if last[0] != '\n' {
+			line = append([]byte{'\n'}, line...)
+		}
 	}
 	if _, err := f.Write(append(line, '\n')); err != nil {
 		f.Close()
@@ -77,7 +105,9 @@ func (s *Store) AppendOp(op Op) error {
 	return f.Close()
 }
 
-// ReadOps returns the complete lines of operator.log from offset on.
+// ReadOps returns the complete lines of operator.log from offset on. A log
+// shorter than offset is ErrOplogTruncated: entries past the applied ones
+// can no longer be located.
 func (s *Store) ReadOps(offset int64) ([]Entry, error) {
 	unlock, err := s.lock()
 	if err != nil {
@@ -92,6 +122,13 @@ func (s *Store) ReadOps(offset int64) ([]Entry, error) {
 		return nil, err
 	}
 	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if fi.Size() < offset {
+		return nil, fmt.Errorf("%w: %d bytes, applied offset %d", ErrOplogTruncated, fi.Size(), offset)
+	}
 	if _, err := f.Seek(offset, io.SeekStart); err != nil {
 		return nil, err
 	}
@@ -119,8 +156,8 @@ func (s *Store) ReadOps(offset int64) ([]Entry, error) {
 
 // ApplyOps applies entries at or past st.Operator.Offset, in order, once
 // each, and advances the offset. A bad entry is recorded with its error and
-// skipped.
-func ApplyOps(st *State, entries []Entry) []Applied {
+// CodeCommandRejected, and skipped. labels are the profile's asset labels.
+func ApplyOps(st *State, entries []Entry, labels []string) []Applied {
 	var out []Applied
 	for _, e := range entries {
 		if e.Offset < st.Operator.Offset {
@@ -128,11 +165,14 @@ func ApplyOps(st *State, entries []Entry) []Applied {
 		}
 		err := e.Err
 		if err == nil {
+			err = checkOp(e.Op, labels)
+		}
+		if err == nil {
 			err = applyOp(st, e.Op)
 		}
 		a := Applied{Op: e.Op, Offset: e.Offset}
 		if err != nil {
-			a.Error = err.Error()
+			a.Code, a.Error = CodeCommandRejected, err.Error()
 		}
 		st.Operator.Offset = e.End
 		st.Operator.Audit = append(st.Operator.Audit, a)
@@ -151,8 +191,9 @@ var required = map[string][]string{
 	OpCalendarUse: {"key", "action"}, OpCalendarUnuse: {"key"},
 }
 
-// checkOp validates a command without state, before it is logged.
-func checkOp(op Op) error {
+// checkOp validates a command without state: arguments, and label
+// arguments against the profile's labels.
+func checkOp(op Op, labels []string) error {
 	args, ok := required[op.Op]
 	if !ok {
 		return fmt.Errorf("unknown operator command %q", op.Op)
@@ -161,6 +202,9 @@ func checkOp(op Op) error {
 		if strings.TrimSpace(op.Args[k]) == "" {
 			return fmt.Errorf("%s: missing %s", op.Op, k)
 		}
+	}
+	if l, ok := op.Args["label"]; ok && !slices.Contains(labels, strings.TrimSpace(l)) {
+		return fmt.Errorf("%s: label %q is not an asset of this profile", op.Op, l)
 	}
 	if op.Op == OpCalendarAdd {
 		_, err := calendarArgs(op.Args)

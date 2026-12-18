@@ -8,11 +8,10 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/oku-trade/poppie/internal/quotes"
-	"github.com/oku-trade/poppie/internal/reality"
 )
 
 func TestStockGate(t *testing.T) {
-	cfg := testProfile(t).StockGate
+	cfg := gatedStock()
 	now := time.Date(2026, 11, 10, 15, 0, 0, 0, time.UTC)
 	srcs := []string{"a", "b"}
 	q := func(p float64, age time.Duration) quotes.Quote { return quotes.Quote{Price: p, Time: now.Add(-age)} }
@@ -42,9 +41,9 @@ func TestStockGate(t *testing.T) {
 	// Overnight is not priced: no configured source quotes it.
 	code, _ = Stock(cfg, StockInput{Primary: 100, Session: "overnight", Now: now, Sources: srcs})
 	require.Equal(t, CodeNoSecondSourceConfig, code)
-	// No sources configured at all.
+	// No sources at all fails closed (unplanned), never the planned skip.
 	code, _ = Stock(cfg, StockInput{Primary: 100, Session: "regular", Now: now})
-	require.Equal(t, CodeNoSecondSourceConfig, code)
+	require.Equal(t, CodeNoFreshSecondSource, code)
 	// A zero primary never reaches the division.
 	code, _ = Stock(cfg, StockInput{Ticker: "X", Primary: 0, Session: "regular", Now: now, Quotes: map[string]quotes.Quote{"a": q(100, time.Minute)}, Sources: srcs})
 	require.Equal(t, CodeInvalidPrimary, code)
@@ -102,30 +101,4 @@ func TestCheckGuardsAtAnchorRotation(t *testing.T) {
 	require.False(t, CheckGuardsAt(st, p(160), 86_400, 90_000).OK, "rotation never bypasses the breaker")
 	require.False(t, CheckGuardsAt(st, newPrice, 0, 90_000).OK, "window 0 disables rotation")
 	require.Equal(t, p(100), st.AnchorPrice, "the input is not modified")
-}
-
-// Every code the issuer and the core emit has a class.
-func TestCodeTableCoversEmittedCodes(t *testing.T) {
-	emitted := []string{
-		reality.CodeSplitPending, reality.CodeUnexplainedChange, reality.CodeIssuerPaused, reality.CodeIssuerReadFailed,
-		reality.CodeSplitRegimePending, reality.CodeSplitRegimeOverdue, reality.CodeSplitNotExecuted, reality.CodeRebaseIndexSet,
-		reality.CodeNotScaledUI, reality.CodeRegistryReplaced, reality.CodeBeaconChanged, reality.CodeRegistryIncomplete,
-		reality.CodeLogUndecodable, reality.CodeDelisted, reality.CodeRelisted, reality.AlertBootstrap, reality.AlertActionUnexecuted,
-		reality.AlertActionsNetZero, reality.AlertDividendOverBreak, reality.AlertActionExecutedEarly, reality.AlertDuplicateOpen,
-		string(reality.NoticeExecutedUnseen), string(reality.NoticeDuplicateExecution), string(reality.NoticeTrip),
-		string(reality.NoticeRegistryInitialised), string(reality.NoticeDelisted), string(reality.NoticeRelisted), string(reality.NoticeWindowChanged),
-		CodeMarketClosed, CodeNoSessionFeed, CodeMarketStatusUnknown, CodeNoFreshPrimary, CodeMidStale, CodeRegularOpenPending,
-		CodeWideSpread, CodeZeroMid, CodePrimaryUnavailable, CodeSecondSourceDisagree, CodeNoFreshSecondSource,
-		CodeNoSecondSourceConfig, CodeInvalidPrimary, CodeNotConfigured, CodeUnseeded, CodePausedUnseeded, CodeOperatorHold,
-		CodeOperatorHoldSet, CodeNoIssuer, CodeZeroPrice, CodeGuardSkip, CodeBatchRevert, CodeChunkFailed, CodeSequencerGate,
-		CodeSequencerGrace, CodeBootstrapped, CodeChangeAccepted, CodeBalanceLow, CodeInsufficientFund, CodeKeeperMismatch,
-		CodeStaleHead, CodeHalted, CodeHaltTripped, CodeSourcesDown, CodeSourceFailed, CodeFeedNotEntitled,
-		"state_conflict", "reorg_detected", "emergency_pause_sent", "emergency_pause_failed", "emergency_pause_rate_limited",
-	}
-	for _, c := range emitted {
-		require.True(t, Known(c), c)
-	}
-	require.False(t, Known("manifest_drift"), "removed with the drift check")
-	require.Equal(t, Page, ClassOf("something_new"), "an unknown code pages")
-	require.Equal(t, Page, ClassOf(StreakPrefix+CodeMidStale))
 }

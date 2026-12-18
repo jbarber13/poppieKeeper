@@ -89,6 +89,7 @@ func tokstate(m *uint256.Int) TokenState {
 type env struct {
 	t      *testing.T
 	x      *Issuer
+	reg    *issuer.Registry
 	p      *profile.Profile
 	rd     *fakeCaller
 	st     *state.State
@@ -110,8 +111,10 @@ func newEnv(t *testing.T) *env {
 		st: state.New("arbitrum-c", state.Init{}),
 	}
 	e.st.Calendar = append(e.st.Calendar, cal3...)
-	e.st.Reality.Cursor = 900
+	e.st.Follower = state.Cursor{Number: 900}
 	e.x = New(p)
+	e.reg, err = issuer.NewRegistry(e.x)
+	require.NoError(t, err)
 	return e
 }
 
@@ -126,7 +129,7 @@ func (e *env) asset(label string) profile.Asset {
 func (e *env) run(equity map[string]float64, labels ...string) map[string]issuer.Verdict {
 	e.t.Helper()
 	at := issuer.Block{Number: e.block, Time: e.now}
-	e.alerts = e.x.Apply(e.st, e.logs, at)
+	e.alerts = e.reg.Apply(e.st, e.logs, at)
 	var assets []profile.Asset
 	for _, l := range labels {
 		assets = append(assets, e.asset(l))
@@ -142,11 +145,8 @@ func (e *env) run(equity map[string]float64, labels ...string) map[string]issuer
 			v.Change(e.st)
 		}
 		if v.Pass {
-			n := e.st.Name(a.Label)
-			n.LastMultiplier, n.LastPushTime, n.LastPushBlock = v.Multiplier.Dec(), e.now, e.block
-			if v.OnPush != nil {
-				v.OnPush(e.st)
-			}
+			decide.Landed(e.st, decide.Decision{Label: a.Label, Price: p18(equity[a.Ticker]), Multiplier: v.Multiplier,
+				Block: at.Number, OnPush: v.OnPush}, e.now)
 		}
 	}
 	e.block += 100
@@ -291,8 +291,8 @@ func TestRealityIssuerHalts(t *testing.T) {
 	require.Contains(t, codes(e.alerts), string(NoticeTrip))
 	v = e.run(px, "rSOXX", "rAAPL")
 	require.Equal(t, CodeBeaconChanged, v["rAAPL"].Code, "persisted")
-	require.Empty(t, state.ApplyOps(e.st, nil))
-	state.ApplyOps(e.st, []state.Entry{{Op: state.Op{Op: state.OpClearTrip, Args: map[string]string{"token": "beacon"}, Operator: "o", Reason: "r"}, End: 1}})
+	require.Empty(t, state.ApplyOps(e.st, nil, nil))
+	state.ApplyOps(e.st, []state.Entry{{Op: state.Op{Op: state.OpClearTrip, Args: map[string]string{"token": "beacon"}, Operator: "o", Reason: "r"}, End: 1}}, nil)
 	v = e.run(px, "rSOXX", "rAAPL")
 	require.True(t, v["rAAPL"].Pass, v["rAAPL"].Detail)
 
@@ -336,7 +336,7 @@ func TestRealityIssuerHalts(t *testing.T) {
 
 	// Book behind the pinned block: held (warn, pages via streak).
 	e = newEnv(t)
-	e.st.Reality.Cursor = 0
+	e.st.Follower = state.Cursor{}
 	at := issuer.Block{Number: 1000, Time: e.now}
 	snap, err := e.x.Read(context.Background(), e.rd, []profile.Asset{e.asset("rSOXX")}, at)
 	require.NoError(t, err)
@@ -405,7 +405,7 @@ func TestRealityDelistedIsStickyUntilCleared(t *testing.T) {
 	require.Equal(t, CodeRelisted, v["rSOXX"].Code)
 	require.Equal(t, decide.Page, decide.ClassOf(CodeRelisted))
 
-	state.ApplyOps(e.st, []state.Entry{{Op: state.Op{Op: state.OpClearDelisted, Args: map[string]string{"token": soxxTok.Hex()}, Operator: "o", Reason: "r"}, End: 1}})
+	state.ApplyOps(e.st, []state.Entry{{Op: state.Op{Op: state.OpClearDelisted, Args: map[string]string{"token": soxxTok.Hex()}, Operator: "o", Reason: "r"}, End: 1}}, nil)
 	require.True(t, e.run(px, "rSOXX")["rSOXX"].Pass)
 }
 
@@ -415,7 +415,7 @@ func TestRealityDuplicateOpenActionPagesOnce(t *testing.T) {
 	e.now = eff.Add(-20 * time.Hour)
 	px := map[string]float64{"SOXX": 300}
 	old := actionLog(TopicActionExecuted, common.Hash{9}, 910, eff.Add(-30*24*time.Hour), eff.Add(-30*24*time.Hour), StatusExecuted)
-	e.st.Reality.Cursor = 0
+	e.st.Follower = state.Cursor{}
 	e.logs = append(e.logs, old)
 	require.True(t, e.run(px, "rSOXX")["rSOXX"].Pass)
 
@@ -431,19 +431,19 @@ func TestRealityDuplicateOpenActionPagesOnce(t *testing.T) {
 func TestApplyIsIdempotentAndAdvancesCursor(t *testing.T) {
 	e := newEnv(t)
 	logs := []types.Log{created(950), executedLog(960, eff.Add(90*time.Minute))}
-	e.x.Apply(e.st, logs, issuer.Block{Number: 970, Time: eff})
-	require.Equal(t, uint64(970), e.st.Reality.Cursor)
+	e.reg.Apply(e.st, logs, issuer.Block{Number: 970, Time: eff})
+	require.Equal(t, uint64(970), e.st.Follower.Number)
 	a := e.st.Reality.Actions[common.Hash{1}]
 	require.True(t, a.Executed())
 	require.Equal(t, eff.Add(90*time.Minute), a.ExecutedAt, "execution time from the log's block timestamp")
 	require.Equal(t, uint64(950), a.CreatedBlock)
 	// Replayed logs at or below the cursor are ignored (no duplicate-execution notice).
-	require.Empty(t, e.x.Apply(e.st, logs, issuer.Block{Number: 980, Time: eff}))
-	require.Equal(t, uint64(980), e.st.Reality.Cursor)
+	require.Empty(t, e.reg.Apply(e.st, logs, issuer.Block{Number: 980, Time: eff}))
+	require.Equal(t, uint64(980), e.st.Follower.Number)
 	// Logs past the target block wait.
 	late := created(990)
 	late.Topics[1] = common.Hash{5}
-	e.x.Apply(e.st, []types.Log{late}, issuer.Block{Number: 985, Time: eff})
+	e.reg.Apply(e.st, []types.Log{late}, issuer.Block{Number: 985, Time: eff})
 	require.NotContains(t, e.st.Reality.Actions, common.Hash{5})
 }
 
@@ -467,4 +467,69 @@ func TestRealityPruneCoversExecutionWindow(t *testing.T) {
 	b.Prune(now, c.PruneAfter)
 	require.Contains(t, b.Actions, common.Hash{1})
 	require.NotContains(t, b.Actions, common.Hash{2})
+}
+
+// Logs are applied in chain order whatever order they arrive in: an
+// execution delivered before its creation is not "executed unseen".
+func TestApplySortsLogsByBlockAndIndex(t *testing.T) {
+	e := newEnv(t)
+	c := created(950)
+	c.Index = 3
+	x := executedLog(950, eff.Add(90*time.Minute))
+	x.Index = 7
+	al := e.reg.Apply(e.st, []types.Log{x, c}, issuer.Block{Number: 970, Time: eff})
+	require.NotContains(t, codes(al), string(NoticeExecutedUnseen))
+	a := e.st.Reality.Actions[common.Hash{1}]
+	require.True(t, a.Executed())
+	require.Equal(t, uint64(950), a.CreatedBlock)
+}
+
+// An execution log without a block timestamp is undecodable: it trips every
+// Reality name and never records an execution at time zero, so the split it
+// carries is not accepted.
+func TestExecutedLogWithoutTimestampTrips(t *testing.T) {
+	e := newEnv(t)
+	e.now = eff.Add(-20 * time.Hour)
+	px := map[string]float64{"SOXX": 300, "AAPL": 300}
+	e.run(px, "rSOXX", "rAAPL")
+	e.logs = append(e.logs, created(e.block-20))
+	e.run(px, "rSOXX", "rAAPL")
+
+	e.now = eff.Add(90 * time.Minute)
+	x := executedLog(e.block-10, e.now.Add(-time.Minute))
+	x.BlockTimestamp = 0
+	e.logs = append(e.logs, x)
+	e.rd.states[soxxTok] = tokstate(three)
+	px["SOXX"] = 100
+	v := e.run(px, "rSOXX", "rAAPL")
+	require.Contains(t, codes(e.alerts), CodeLogUndecodable)
+	require.Equal(t, CodeLogUndecodable, v["rSOXX"].Code)
+	require.Equal(t, CodeLogUndecodable, v["rAAPL"].Code)
+	require.False(t, e.st.Reality.Actions[common.Hash{1}].Executed())
+	require.Empty(t, e.st.Reality.Consumed)
+	require.Equal(t, one.Dec(), e.st.Names["rSOXX"].LastMultiplier, "the x3 step is not accepted")
+}
+
+// The push block is the pinned block: an execution after the pin but before
+// the push landed is still after the push, so the next step is explained.
+func TestExecutionBetweenPinAndLandingIsExplained(t *testing.T) {
+	e := newEnv(t)
+	e.now = eff.Add(-20 * time.Hour)
+	px := map[string]float64{"SOXX": 300}
+	e.run(px, "rSOXX")
+	e.logs = append(e.logs, created(e.block-50))
+	e.now = eff.Add(-time.Hour)
+	pin := e.block
+	require.True(t, e.run(px, "rSOXX")["rSOXX"].Pass)
+	require.Equal(t, pin, e.st.Names["rSOXX"].LastPushBlock)
+
+	// Executed at pin+5, while the push (landing around pin+10) was in flight.
+	e.logs = append(e.logs, executedLog(pin+5, eff.Add(30*time.Minute)))
+	e.now = eff.Add(90 * time.Minute)
+	e.rd.states[soxxTok] = tokstate(three)
+	px["SOXX"] = 100
+	v := e.run(px, "rSOXX")["rSOXX"]
+	require.NotEqual(t, CodeUnexplainedChange, v.Code)
+	require.True(t, v.Pass, v.Detail)
+	require.NotEmpty(t, v.Explained)
 }

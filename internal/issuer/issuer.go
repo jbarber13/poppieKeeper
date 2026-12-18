@@ -75,7 +75,8 @@ type Verdict struct {
 type Issuer interface {
 	Name() string
 	Filter() Filter
-	// Apply folds logs (chain order) up to and including block to into st.
+	// Apply folds logs after st.Follower up to and including block to into
+	// st. It does not move st.Follower.
 	Apply(st *state.State, logs []types.Log, to Block) []Alert
 	// Read reads the issuer's snapshot for assets at a pinned block.
 	Read(ctx context.Context, c Caller, assets []profile.Asset, at Block) (any, error)
@@ -109,6 +110,19 @@ func (r *Registry) For(a profile.Asset) (Issuer, bool) {
 
 // All returns the issuers in registration order.
 func (r *Registry) All() []Issuer { return append([]Issuer(nil), r.order...) }
+
+// Apply folds one follower batch into every issuer, then advances the
+// follower cursor to to.
+func (r *Registry) Apply(st *state.State, logs []types.Log, to Block) []Alert {
+	var out []Alert
+	for _, is := range r.order {
+		out = append(out, is.Apply(st, logs, to)...)
+	}
+	if to.Number > st.Follower.Number {
+		st.Follower = state.Cursor{Number: to.Number, Hash: to.Hash}
+	}
+	return out
+}
 
 // Check fails if any asset has no registered issuer.
 func (r *Registry) Check(assets []profile.Asset) error {

@@ -53,10 +53,11 @@ type fixture struct {
 	in Input
 }
 
-// newFixture prices rAAPL and rAMD at 300 during regular hours, with one
-// agreeing second source.
+// newFixture prices rAAPL and rAMD at 300 during regular hours, with the
+// stock gate on and one agreeing second source.
 func newFixture(t *testing.T) *fixture {
 	p := testProfile(t)
+	p.StockGate = gatedStock()
 	var assets []profile.Asset
 	for _, l := range []string{"rAAPL", "rAMD"} {
 		a, ok := p.Asset(l)
@@ -166,11 +167,11 @@ func TestCleanCycle(t *testing.T) {
 	d := pushes[0]
 	d.OnPush = func(*state.State) { ran = true }
 	out.State.Name("rAAPL").SkipStreak = 3
-	Landed(out.State, d, 1001, noon)
+	Landed(out.State, d, noon)
 	n := out.State.Names["rAAPL"]
 	require.Equal(t, e18(1).Dec(), n.LastMultiplier)
 	require.Equal(t, e18(300).Dec(), n.LastPushPrice)
-	require.Equal(t, uint64(1001), n.LastPushBlock)
+	require.Equal(t, uint64(1000), n.LastPushBlock, "the pinned block, not the landing block")
 	require.Equal(t, 0, n.SkipStreak)
 	require.True(t, ran)
 }
@@ -187,7 +188,6 @@ func TestSkipClasses(t *testing.T) {
 		class Class
 	}{
 		{"not configured", func(f *fixture) { f.oracle("rAAPL", func(o *OracleAsset) { o.Configured = false }) }, CodeNotConfigured, Info},
-		{"missing from the oracle read", func(f *fixture) { delete(f.in.Snapshot.Oracle, f.asset("rAAPL").Address) }, CodeNotConfigured, Info},
 		{"unseeded", func(f *fixture) { f.oracle("rAAPL", func(o *OracleAsset) { o.LastPrice = new(uint256.Int) }) }, CodeUnseeded, Info},
 		{"paused unseeded after release", func(f *fixture) {
 			f.oracle("rAAPL", func(o *OracleAsset) { o.Paused, o.LastPrice = true, new(uint256.Int) })
@@ -333,7 +333,7 @@ func TestStreakPagesOnSecondCycle(t *testing.T) {
 	// A push resets it too.
 	f.in.Snapshot.Quotes["alphavantage"]["AAPL"] = quotes.Quote{Price: 300, Time: noon}
 	out = f.run()
-	Landed(out.State, decision(out, "rAAPL"), 1000, noon)
+	Landed(out.State, decision(out, "rAAPL"), noon)
 	require.Equal(t, 0, out.State.Names["rAAPL"].SkipStreak)
 }
 
@@ -410,7 +410,7 @@ func TestIssuerChangesAndExplained(t *testing.T) {
 	f := newFixture(t)
 	f.in.State.Name("rAAPL").LastMultiplier = e18(1).Dec()
 	f.is.verdicts["rAAPL"] = issuer.Verdict{Pass: true, Multiplier: e18(3), Explained: "x3 matches registry",
-		Change: func(s *state.State) { s.Reality.Cursor = 77 }}
+		Change: func(s *state.State) { s.Reality.Alerted["changed"] = noon }}
 	f.reg("rAAPL", rep(f.asset("rAAPL").Feeds.Reg, 100, datastreams.SessionRegular, noon, noon, 5))
 	f.in.Snapshot.Quotes["alphavantage"]["AAPL"] = quotes.Quote{Price: 100, Time: noon}
 	f.is.verdicts["rAMD"] = issuer.Verdict{Code: "split_pending", Change: func(s *state.State) { s.Reality.Alerted["k"] = noon }}
@@ -418,7 +418,7 @@ func TestIssuerChangesAndExplained(t *testing.T) {
 	d := decision(out, "rAAPL")
 	require.True(t, d.Push)
 	require.Equal(t, e18(300), d.Price, "equity x multiplier")
-	require.Equal(t, uint64(77), out.State.Reality.Cursor)
+	require.Contains(t, out.State.Reality.Alerted, "changed")
 	require.Contains(t, out.State.Reality.Alerted, "k")
 	a := findAlert(out, CodeChangeAccepted)
 	require.NotNil(t, a)
@@ -469,7 +469,17 @@ func TestRunFailures(t *testing.T) {
 		}, CodeKeeperMismatch},
 		{"balance below floor", func(f *fixture) { f.in.Snapshot.Balance = big.NewInt(4_999_999_999_999_999) }, CodeInsufficientFund},
 		{"no balance read", func(f *fixture) { f.in.Snapshot.Balance = nil }, CodeInsufficientFund},
-		{"stale head", func(f *fixture) { f.in.Snapshot.Block.Time = noon.Add(-3 * time.Minute) }, CodeStaleHead},
+		{"an asset missing from the oracle read", func(f *fixture) { delete(f.in.Snapshot.Oracle, f.asset("rAAPL").Address) }, CodeRPC},
+		{"no second source with the gate on", func(f *fixture) { f.in.Snapshot.Sources, f.in.Snapshot.Quotes = nil, nil }, CodeNoSecondSources},
+		{"no Data Streams results at all", func(f *fixture) { f.in.Snapshot.Streams = map[string]datastreams.Result{} }, CodePrimaryUnavailable},
+		{"no result for any asset's feed", func(f *fixture) {
+			f.in.Snapshot.Streams = map[string]datastreams.Result{fR: rep(fR, 300, datastreams.SessionRegular, noon, noon, 0)}
+		}, CodePrimaryUnavailable},
+		{"zero-value results", func(f *fixture) {
+			for id := range f.in.Snapshot.Streams {
+				f.in.Snapshot.Streams[id] = datastreams.Result{}
+			}
+		}, CodePrimaryUnavailable},
 		{"every Data Streams fetch failed", func(f *fixture) {
 			for id := range f.in.Snapshot.Streams {
 				f.in.Snapshot.Streams[id] = datastreams.Result{Status: datastreams.StatusHTTPError}
@@ -580,4 +590,147 @@ func TestGuardSkipWithAnchorRotation(t *testing.T) {
 	f.oracle("rAAPL", func(o *OracleAsset) { o.AnchorTime = uint64(noon.Add(-25 * time.Hour).Unix()) })
 	out = f.run()
 	require.True(t, decision(out, "rAAPL").Push)
+}
+
+// A stale head (no blocks during a sequencer outage) skips every name and
+// pages once per cycle, but is not a run failure and touches no streak.
+func TestStaleHeadIsNotARunFailure(t *testing.T) {
+	f := newFixture(t)
+	f.in.Snapshot.Block.Time = noon.Add(-3 * time.Minute)
+	f.in.State.Name("rAAPL").SkipStreak = 1
+	for range 3 {
+		out := f.run()
+		require.Nil(t, out.Failure)
+		require.Empty(t, out.Pushes())
+		for _, d := range out.Decisions {
+			require.Equal(t, CodeStaleHead, d.Code)
+		}
+		require.Equal(t, []string{CodeStaleHead}, alertCodes(out))
+		require.Equal(t, Page, out.Alerts[0].Class)
+		require.Equal(t, 1, out.State.Names["rAAPL"].SkipStreak, "streaks untouched")
+		fl, al := Settle(out.State, f.p, len(out.Pushes()), 0, noon)
+		require.Nil(t, fl)
+		require.Empty(t, al)
+	}
+	require.Equal(t, 0, f.in.State.Halt.FailureStreak)
+	require.False(t, f.in.State.Halt.Tripped)
+}
+
+// K-44: a cycle fails only when names were priced and no chunk landed.
+func TestSettle(t *testing.T) {
+	// Three closed-market cycles do not trip the latch, and reset a streak.
+	f := newFixture(t)
+	f.in.State.Halt.FailureStreak = 2
+	for id := range f.in.Snapshot.Streams {
+		f.in.Snapshot.Streams[id] = rep(id, 300, datastreams.SessionClosed, noon, noon, 0)
+	}
+	for range 3 {
+		out := f.run()
+		require.Nil(t, out.Failure)
+		fl, al := Settle(out.State, f.p, len(out.Pushes()), 0, noon)
+		require.Nil(t, fl)
+		require.Empty(t, al)
+		require.False(t, out.State.Halt.Tripped)
+		require.Equal(t, 0, out.State.Halt.FailureStreak)
+	}
+
+	// Three cycles that price names but land nothing trip it.
+	f = newFixture(t)
+	var al []Alert
+	for i := range 3 {
+		out := f.run()
+		require.Nil(t, out.Failure)
+		require.Len(t, out.Pushes(), 2)
+		var fl *Failure
+		fl, al = Settle(out.State, f.p, len(out.Pushes()), 0, noon)
+		require.Equal(t, CodeChunkFailed, fl.Code)
+		require.Contains(t, fl.Reason, "2 names priced")
+		require.Equal(t, i+1, out.State.Halt.FailureStreak)
+	}
+	require.True(t, f.in.State.Halt.Tripped)
+	require.Equal(t, []string{CodeChunkFailed, CodeHaltTripped}, []string{al[0].Code, al[1].Code})
+	require.Equal(t, CodeHalted, f.run().Failure.Code)
+
+	// One landed chunk is a success.
+	st := state.New("p", state.Init{})
+	st.Halt.FailureStreak = 2
+	fl, _ := Settle(st, f.p, 5, 1, noon)
+	require.Nil(t, fl)
+	require.Equal(t, 0, st.Halt.FailureStreak)
+}
+
+// With the stock gate off, names price on Data Streams alone, every cycle
+// warns that D11 is not enforced, and quotes are not consulted.
+func TestStockGateOff(t *testing.T) {
+	f := newFixture(t)
+	f.p.StockGate = profile.StockGate{Off: true}
+	f.in.Snapshot.Sources, f.in.Snapshot.Quotes = nil, nil
+	for range 2 {
+		out := f.run()
+		require.Nil(t, out.Failure)
+		require.Len(t, out.Pushes(), 2)
+		require.Equal(t, []string{CodeStockGateOff}, alertCodes(out))
+		require.Equal(t, Warn, out.Alerts[0].Class)
+		require.Contains(t, out.Alerts[0].Detail, "D11 is not enforced")
+	}
+	// A disagreeing quote is ignored.
+	f.in.Snapshot.Sources = []string{"alphavantage"}
+	f.in.Snapshot.Quotes = map[string]map[string]quotes.Quote{"alphavantage": {"AAPL": {Price: 100, Time: noon}}}
+	require.True(t, decision(f.run(), "rAAPL").Push)
+}
+
+// A failed fetch in a session the keeper does not price (overnight, stock
+// gate on) is the planned skip, not primary_unavailable.
+func TestUnpricedSessionFetchFailure(t *testing.T) {
+	f := newFixture(t)
+	now := et(22, 0)
+	f.in.Now, f.in.Snapshot.Block.Time = now, now
+	for _, l := range []string{"rAAPL", "rAMD"} {
+		a := f.asset(l)
+		for _, id := range a.Feeds.All() {
+			f.in.Snapshot.Streams[id] = rep(id, 300, datastreams.SessionOvernight, now, now.Add(-time.Minute), 5)
+		}
+	}
+	a := f.asset("rAAPL")
+	f.in.Snapshot.Streams[a.Feeds.On] = datastreams.Result{Status: datastreams.StatusHTTPError, Detail: "timeout"}
+	f.in.Snapshot.Streams[a.Feeds.Alt] = datastreams.Result{Status: datastreams.StatusHTTPError, Detail: "timeout"}
+	out := f.run()
+	require.Nil(t, out.Failure)
+	d := decision(out, "rAAPL")
+	require.Equal(t, CodeNoSecondSourceConfig, d.Code, d.Reason)
+	require.Equal(t, Info, d.Class)
+	require.Contains(t, d.Reason, CodePrimaryUnavailable)
+	require.Empty(t, out.Alerts)
+
+	// The same failure in a priced session is unplanned.
+	f = newFixture(t)
+	f.reg("rAAPL", datastreams.Result{Status: datastreams.StatusHTTPError})
+	f.in.Snapshot.Streams[f.asset("rAAPL").Feeds.Alt] = rep(f.asset("rAAPL").Feeds.Alt, 300, datastreams.SessionRegular, noon, noon.Add(-time.Hour), 0)
+	require.Equal(t, CodeMidStale, decision(f.run(), "rAAPL").Code, "a check failure still outranks")
+}
+
+// With the stock gate off, overnight is priced like any session, and a
+// name with no feed serving it is the old no_session_feed.
+func TestOvernightWithStockGateOff(t *testing.T) {
+	f := newFixture(t)
+	f.p.StockGate = profile.StockGate{Off: true}
+	now := et(22, 0)
+	f.in.Now, f.in.Snapshot.Block.Time = now, now
+	for _, l := range []string{"rAAPL", "rAMD"} {
+		a := f.asset(l)
+		for _, id := range a.Feeds.All() {
+			f.in.Snapshot.Streams[id] = rep(id, 300, datastreams.SessionOvernight, now, now.Add(-time.Minute), 5)
+		}
+	}
+	amd := f.asset("rAMD")
+	for _, id := range []string{amd.Feeds.On, amd.Feeds.Alt} {
+		if id != "" {
+			f.in.Snapshot.Streams[id] = datastreams.Result{Status: datastreams.StatusNotEntitled}
+		}
+	}
+	out := f.run()
+	require.True(t, decision(out, "rAAPL").Push, decision(out, "rAAPL").Reason)
+	d := decision(out, "rAMD")
+	require.Equal(t, CodeNoSessionFeed, d.Code, d.Reason)
+	require.Equal(t, Info, d.Class)
 }

@@ -3,14 +3,13 @@ package reality
 import (
 	"fmt"
 	"math"
-	"math/big"
 	"strings"
 	"time"
-	_ "time/tzdata" // America/New_York in any container
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/holiman/uint256"
 
+	"github.com/oku-trade/poppie/internal/datastreams"
 	"github.com/oku-trade/poppie/internal/profile"
 	"github.com/oku-trade/poppie/internal/state"
 )
@@ -237,7 +236,7 @@ func Gate(cfg Config, cal []state.CalendarEvent, in Input) Verdict {
 	}
 
 	// The multiplier stepped since the last accepted push.
-	step := toFloat(cur) / toFloat(in.Prev)
+	step := datastreams.Float18(cur) / datastreams.Float18(in.Prev)
 	if len(executed) == 0 {
 		return fail(CodeUnexplainedChange, "uiMultiplier %s -> %s (x%.6f) with no executed registry action since the last accepted push", in.Prev, cur, step)
 	}
@@ -304,25 +303,15 @@ func regime(equity, mult, last *uint256.Int, r float64) bool {
 	if equity == nil || last == nil || last.IsZero() || mult == nil || r <= 0 || r == 1 {
 		return false
 	}
-	cand := toFloat(equity) * toFloat(mult)
-	x := math.Log(cand / toFloat(last))
+	cand := datastreams.Float18(equity) * datastreams.Float18(mult)
+	x := math.Log(cand / datastreams.Float18(last))
 	return math.Abs(x-math.Log(r)) < math.Abs(x)
-}
-
-// toFloat converts an 18-decimal fixed-point value to float64.
-func toFloat(v *uint256.Int) float64 {
-	f, _ := new(big.Float).Quo(new(big.Float).SetInt(v.ToBig()), big.NewFloat(1e18)).Float64()
-	return f
 }
 
 // ExDateOpen is 09:30 New York on the calendar ex-date (its UTC day).
 func ExDateOpen(exDate time.Time) time.Time {
-	ny, err := time.LoadLocation("America/New_York")
-	if err != nil {
-		panic(err) // embedded by time/tzdata
-	}
 	y, m, d := exDate.UTC().Date()
-	return time.Date(y, m, d, 9, 30, 0, 0, ny)
+	return time.Date(y, m, d, 9, 30, 0, 0, datastreams.NewYork)
 }
 
 // DividendWarnings lists calendar dividends for ticker with an ex-date in

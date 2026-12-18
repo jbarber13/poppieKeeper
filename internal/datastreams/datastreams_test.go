@@ -209,27 +209,27 @@ func TestFetchStatuses(t *testing.T) {
 			_, body := okBody(feed(7), obs, seen, 2)()
 			return 200, strings.Replace(body, feed(7), feed(6), 1)
 		},
-		feed(8):  okBody(feed(8), now.Unix()+31, seen, 2),                                 // observed in the future
-		feed(9):  okBody(feed(9), obs, now.Add(time.Minute).UnixNano(), 2),                // mid dated in the future
-		feed(10): okBody(feed(10), now.Unix()+30, seen, 5),                                // closed, inside the skew
+		// Future-dated reports are the caller's check (decide.Select): Fetch passes them.
+		feed(8):  okBody(feed(8), now.Unix()+3600, seen, 2),
+		feed(10): okBody(feed(10), obs, seen, 5),                                          // closed
 		feed(11): func() (int, string) { return 200, `{"report":{"fullReport":"0xzz"}}` }, // bad hex
 	}
 	srv := server(t, "user-1", "s3cret", reply)
 	defer srv.Close()
-	c := NewAt(srv.URL, "user-1", "s3cret", 4, 30*time.Second)
+	c := NewAt(srv.URL, "user-1", "s3cret", 4)
 	var ids []string
 	for i := byte(1); i <= 12; i++ {
 		ids = append(ids, strings.ToUpper(feed(i)[2:]))
 	}
-	got := c.Fetch(context.Background(), ids, now)
+	got := c.Fetch(context.Background(), ids)
 	require.Len(t, got, 12)
 	want := map[byte]Status{1: StatusOK, 2: StatusNotEntitled, 3: StatusHTTPError, 4: StatusDecodeError, 5: StatusNoReport,
-		6: StatusRejected, 8: StatusRejected, 9: StatusRejected, 10: StatusOK, 11: StatusDecodeError, 12: StatusNoReport}
+		6: StatusRejected, 8: StatusOK, 9: StatusNoReport, 10: StatusOK, 11: StatusDecodeError, 12: StatusNoReport}
 	for n, s := range want {
 		require.Equal(t, s, got[feed(n)].Status, "feed %d: %s", n, got[feed(n)].Detail)
 	}
 	require.Contains(t, got[feed(6)].Detail, feed(7))
-	require.Contains(t, got[feed(8)].Detail, "future")
+	require.Equal(t, time.Unix(now.Unix()+3600, 0), got[feed(8)].Report.Observed)
 	r := got[feed(1)].Report
 	require.Equal(t, feed(1), r.FeedID)
 	require.Equal(t, time.Unix(obs, 0), r.Observed)
@@ -242,7 +242,7 @@ func TestFetchStatuses(t *testing.T) {
 	}
 
 	// Wrong credentials: every feed is refused, and that is not a closed market.
-	bad := NewAt(srv.URL, "user-1", "wrong", 4, 30*time.Second).Fetch(context.Background(), []string{feed(1), feed(10)}, now)
+	bad := NewAt(srv.URL, "user-1", "wrong", 4).Fetch(context.Background(), []string{feed(1), feed(10)})
 	for _, res := range bad {
 		require.Equal(t, StatusNotEntitled, res.Status)
 	}
@@ -254,8 +254,8 @@ func TestFetchEveryFeedDown(t *testing.T) {
 	srv := httptest.NewServer(http.NotFoundHandler())
 	url := srv.URL
 	srv.Close()
-	c := NewAt(url, "u", "s", 2, 30*time.Second)
-	got := c.Fetch(context.Background(), []string{feed(1), feed(2)}, now)
+	c := NewAt(url, "u", "s", 2)
+	got := c.Fetch(context.Background(), []string{feed(1), feed(2)})
 	for _, r := range got {
 		require.Equal(t, StatusHTTPError, r.Status)
 		require.Equal(t, "data-streams: connection refused", r.Detail)

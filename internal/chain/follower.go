@@ -3,6 +3,7 @@ package chain
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -161,7 +162,36 @@ func (f *Follower) step(ctx context.Context, cur state.Cursor) (b *Batch, more b
 			kept = append(kept, l)
 		}
 	}
+	if err := f.fillTimes(ctx, kept); err != nil {
+		return nil, false, err
+	}
 	return &Batch{From: from, Block: end, Logs: kept}, to < safe.Number, nil
+}
+
+// fillTimes sets the block timestamp of logs the node returned without one
+// (it is optional in eth_getLogs), from each block's header, read once.
+func (f *Follower) fillTimes(ctx context.Context, logs []types.Log) error {
+	times := map[common.Hash]uint64{}
+	for i := range logs {
+		l := &logs[i]
+		if l.BlockTimestamp != 0 {
+			continue
+		}
+		t, ok := times[l.BlockHash]
+		if !ok {
+			b, err := f.c.BlockByHash(ctx, l.BlockHash)
+			if err != nil {
+				return err
+			}
+			if b.Number != l.BlockNumber {
+				return fmt.Errorf("rpc: block %s is number %d, log says %d", l.BlockHash.Hex(), b.Number, l.BlockNumber)
+			}
+			t = uint64(b.Time.Unix())
+			times[l.BlockHash] = t
+		}
+		l.BlockTimestamp = t
+	}
+	return nil
 }
 
 // rangeLimited reports an eth_getLogs error that asks for a narrower range

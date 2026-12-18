@@ -53,7 +53,7 @@ type StockInput struct {
 // price is never used for pricing.
 func Stock(cfg profile.StockGate, in StockInput) (code, detail string) {
 	sc, ok := cfg.Sessions[in.Session]
-	if !ok || len(in.Sources) == 0 {
+	if !ok {
 		return CodeNoSecondSourceConfig, fmt.Sprintf("no second source configured for %s session", in.Session)
 	}
 	if !(in.Primary > 0) || math.IsInf(in.Primary, 0) {

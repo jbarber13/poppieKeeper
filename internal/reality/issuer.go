@@ -7,13 +7,16 @@
 package reality
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 
+	"github.com/oku-trade/poppie/internal/datastreams"
 	"github.com/oku-trade/poppie/internal/issuer"
 	"github.com/oku-trade/poppie/internal/profile"
 	"github.com/oku-trade/poppie/internal/state"
@@ -58,16 +61,24 @@ func (x *Issuer) Filter() issuer.Filter {
 	return f
 }
 
-// Apply folds logs above the book's cursor into the book, counting each
-// event only from the contract that emits it, and advances the cursor to to.
-// A watched log that does not decode trips every Reality name.
+// Apply folds logs after the follower cursor, up to to, into the book in
+// chain order, counting each event only from the contract that emits it. A
+// watched log that does not decode trips every Reality name. The caller
+// advances the cursor (issuer.Registry.Apply).
 func (x *Issuer) Apply(st *state.State, logs []types.Log, to issuer.Block) []issuer.Alert {
 	b := BookOf(st)
 	b.init()
+	logs = slices.Clone(logs)
+	slices.SortStableFunc(logs, func(a, b types.Log) int {
+		if c := cmp.Compare(a.BlockNumber, b.BlockNumber); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.Index, b.Index)
+	})
 	var evs []Event
 	var out []issuer.Alert
 	for _, l := range logs {
-		if l.Removed || l.BlockNumber <= b.Cursor || l.BlockNumber > to.Number {
+		if l.Removed || l.BlockNumber <= st.Follower.Number || l.BlockNumber > to.Number {
 			continue
 		}
 		ev, ok, err := Decode(l)
@@ -94,9 +105,6 @@ func (x *Issuer) Apply(st *state.State, logs []types.Log, to issuer.Block) []iss
 			subject = n.Action.Token
 		}
 		out = append(out, issuer.Alert{Code: string(n.Kind), Asset: x.label(subject), Detail: n.Detail})
-	}
-	if to.Number > b.Cursor {
-		b.Cursor = to.Number
 	}
 	b.Prune(to.Time, x.cfg.PruneAfter)
 	return out
@@ -135,7 +143,7 @@ func (x *Issuer) Read(ctx context.Context, c issuer.Caller, assets []profile.Ass
 }
 
 // halt is a cause that holds the name before any per-token check.
-func (x *Issuer) halt(b *Book, snap Snapshot, a profile.Asset, block uint64) (code, detail string) {
+func (x *Issuer) halt(b *Book, cursor uint64, snap Snapshot, a profile.Asset, block uint64) (code, detail string) {
 	switch {
 	case snap.ImplErr != nil:
 		return CodeBeaconChanged, fmt.Sprintf("beacon.implementation(): %v", snap.ImplErr)
@@ -152,8 +160,8 @@ func (x *Issuer) halt(b *Book, snap Snapshot, a profile.Asset, block uint64) (co
 			return code, fmt.Sprintf("%s at block %d (tx %s); %s", t.Detail, t.Block, t.Tx.Hex(), clear)
 		}
 	}
-	if b.Cursor < block {
-		return CodeRegistryIncomplete, fmt.Sprintf("registry applied to block %d of %d", b.Cursor, block)
+	if cursor < block {
+		return CodeRegistryIncomplete, fmt.Sprintf("registry applied to block %d of %d", cursor, block)
 	}
 	for _, t := range b.Trips {
 		if t.Token == a.Address {
@@ -171,7 +179,7 @@ func (x *Issuer) Gate(in issuer.GateInput) issuer.Verdict {
 		return issuer.Verdict{Code: CodeIssuerReadFailed, Detail: "no Reality snapshot"}
 	}
 	b := BookOf(in.State)
-	if code, detail := x.halt(b, snap, a, in.Block.Number); code != "" {
+	if code, detail := x.halt(b, in.State.Follower.Number, snap, a, in.Block.Number); code != "" {
 		return issuer.Verdict{Code: code, Detail: detail}
 	}
 	st, ok := snap.States[a.Address]
@@ -210,7 +218,7 @@ func (x *Issuer) Gate(in issuer.GateInput) issuer.Verdict {
 	}
 	// Dividends never touch the multiplier: warn once ahead of a drop the breaker would block.
 	if in.Equity != nil {
-		for _, w := range DividendWarnings(in.State.Calendar, a.Ticker, in.Now, x.cfg.DividendLookahead, toFloat(in.Equity), in.BreakerBps) {
+		for _, w := range DividendWarnings(in.State.Calendar, a.Ticker, in.Now, x.cfg.DividendLookahead, datastreams.Float18(in.Equity), in.BreakerBps) {
 			once("dividend:"+w.Key, AlertDividendOverBreak, w.Detail)
 		}
 	}

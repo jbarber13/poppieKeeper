@@ -30,7 +30,14 @@ type fakeNode struct {
 	ranges   [][2]uint64
 	logsErr  string
 	lastPath string
+	// logs are returned by eth_getLogs when inside the range; byHash counts
+	// eth_getBlockByHash calls.
+	logs   []map[string]any
+	byHash int
 }
+
+// blockTime is the timestamp eth_getBlockByHash reports for block n.
+func blockTime(n uint64) uint64 { return 1_700_000_000 + n }
 
 func blockHash(n uint64) common.Hash { return crypto.Keccak256Hash([]byte(fmt.Sprint(n))) }
 
@@ -62,6 +69,15 @@ func (f *fakeNode) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		result = map[string]any{"number": hexutil.Uint64(n), "hash": blockHash(n), "timestamp": hexutil.Uint64(time.Now().Unix())}
+	case "eth_getBlockByHash":
+		f.byHash++
+		var h common.Hash
+		_ = json.Unmarshal(req.Params[0], &h)
+		for n := uint64(0); n <= f.head; n++ {
+			if blockHash(n) == h {
+				result = map[string]any{"number": hexutil.Uint64(n), "hash": h, "timestamp": hexutil.Uint64(blockTime(n))}
+			}
+		}
 	case "eth_getLogs":
 		var q struct{ FromBlock, ToBlock hexutil.Uint64 }
 		_ = json.Unmarshal(req.Params[0], &q)
@@ -72,7 +88,13 @@ func (f *fakeNode) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case f.limit > 0 && uint64(q.ToBlock-q.FromBlock)+1 > f.limit:
 			rerr = map[string]any{"code": -32602, "message": fmt.Sprintf("query exceeds max block range %d", f.limit)}
 		default:
-			result = []any{}
+			out := []any{}
+			for _, l := range f.logs {
+				if n := uint64(l["blockNumber"].(hexutil.Uint64)); n >= uint64(q.FromBlock) && n <= uint64(q.ToBlock) {
+					out = append(out, l)
+				}
+			}
+			result = out
 		}
 	default:
 		rerr = map[string]any{"code": -32601, "message": "method not found"}
@@ -180,6 +202,34 @@ func TestFollowerReorgAtCursor(t *testing.T) {
 	require.True(t, b.Reorg)
 	require.Equal(t, uint64(40), b.Block.Number)
 	require.Equal(t, common.Hash{7}, b.Block.Hash)
+}
+
+func rpcLog(n uint64, idx uint, ts uint64) map[string]any {
+	l := map[string]any{"address": common.HexToAddress("0xd01f"), "topics": []common.Hash{{1}}, "data": "0x",
+		"blockNumber": hexutil.Uint64(n), "blockHash": blockHash(n), "transactionHash": common.Hash{9}, "logIndex": hexutil.Uint(idx),
+		"transactionIndex": "0x0", "removed": false}
+	if ts != 0 {
+		l["blockTimestamp"] = hexutil.Uint64(ts)
+	}
+	return l
+}
+
+// A log the node returns without blockTimestamp gets its block's header
+// time, read once per block; a log that has one keeps it.
+func TestFollowerFillsMissingBlockTimestamps(t *testing.T) {
+	f := &fakeNode{head: 30, logs: []map[string]any{rpcLog(10, 0, 0), rpcLog(10, 1, 0), rpcLog(12, 0, 0), rpcLog(14, 0, 42)}}
+	c, p := fakeClient(t, f, func(p *profile.Profile) { p.Follower.PinDepth, p.Follower.StartBlock = 0, 1 })
+	fl := NewFollower(c, p)
+	b, _, err := fl.step(context.Background(), state.Cursor{})
+	require.NoError(t, err)
+	require.Len(t, b.Logs, 4)
+	want := []uint64{blockTime(10), blockTime(10), blockTime(12), 42}
+	for i, l := range b.Logs {
+		require.Equal(t, want[i], l.BlockTimestamp, i)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	require.Equal(t, 2, f.byHash, "one header per block")
 }
 
 func TestRangeLimited(t *testing.T) {

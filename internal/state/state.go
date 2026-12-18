@@ -104,7 +104,8 @@ type Frozen struct {
 	Trigger common.Hash    `json:"trigger"` // AdminPriceForced tx
 }
 
-// Cursor is the last block the follower processed.
+// Cursor is the last block the follower processed: every issuer's state
+// holds the watched logs up to and including it.
 type Cursor struct {
 	Number uint64      `json:"number"`
 	Hash   common.Hash `json:"hash"`
@@ -154,6 +155,7 @@ type Operator struct {
 type Applied struct {
 	Op
 	Offset int64  `json:"offset"`
+	Code   string `json:"code,omitempty"` // CodeCommandRejected when not applied
 	Error  string `json:"error,omitempty"`
 }
 
