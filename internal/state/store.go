@@ -1,0 +1,185 @@
+package state
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"syscall"
+	"time"
+)
+
+// Load errors. Each refuses start-up.
+var (
+	ErrMissing  = errors.New("state missing: run `poppie state init --ack-bootstrap` (or restore a backup)")
+	ErrCorrupt  = errors.New("state corrupt")
+	ErrSchema   = errors.New("state schema unknown")
+	ErrProfile  = errors.New("state belongs to another profile")
+	ErrConflict = errors.New("state conflict: generation changed (a second writer?)")
+	ErrExists   = errors.New("state already exists")
+)
+
+// Store is the file store in one directory.
+type Store struct {
+	dir     string
+	profile string
+}
+
+// Open returns the store for profile in dir.
+func Open(dir, profile string) *Store { return &Store{dir: dir, profile: profile} }
+
+func (s *Store) path(name string) string { return filepath.Join(s.dir, name) }
+
+// lock holds an exclusive flock on state.lock until the returned func runs.
+func (s *Store) lock() (func(), error) {
+	if err := os.MkdirAll(s.dir, 0o700); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(s.path("state.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		f.Close()
+		return nil, fmt.Errorf("lock state: %w", err)
+	}
+	return func() {
+		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+		f.Close()
+	}, nil
+}
+
+// Load reads state.json. Missing, corrupt, unknown-schema and other-profile
+// state are distinct errors; none reads as empty state.
+func (s *Store) Load() (*State, error) {
+	unlock, err := s.lock()
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	return s.read()
+}
+
+func (s *Store) read() (*State, error) {
+	raw, err := os.ReadFile(s.path("state.json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, ErrMissing
+	}
+	if err != nil {
+		return nil, err
+	}
+	var head struct {
+		Schema int `json:"schema"`
+	}
+	if err := json.Unmarshal(raw, &head); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrCorrupt, err)
+	}
+	if head.Schema != Schema {
+		return nil, fmt.Errorf("%w: %d (want %d)", ErrSchema, head.Schema, Schema)
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	var st State
+	if err := dec.Decode(&st); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrCorrupt, err)
+	}
+	if st.Generation == 0 {
+		return nil, fmt.Errorf("%w: generation 0", ErrCorrupt)
+	}
+	if st.Profile != s.profile {
+		return nil, fmt.Errorf("%w: %q, want %q", ErrProfile, st.Profile, s.profile)
+	}
+	st.normalise()
+	return &st, nil
+}
+
+// Save writes st if the file's generation still equals st.Generation, then
+// increments st.Generation. A mismatch is ErrConflict.
+func (s *Store) Save(st *State, now time.Time) error {
+	unlock, err := s.lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	cur, err := s.read()
+	if err != nil {
+		return fmt.Errorf("%w: reread before save: %v", ErrConflict, err)
+	}
+	if cur.Generation != st.Generation {
+		return fmt.Errorf("%w: file %d, ours %d", ErrConflict, cur.Generation, st.Generation)
+	}
+	next := *st
+	next.Generation++
+	next.UpdatedAt = now.UTC()
+	if err := s.write(&next); err != nil {
+		return err
+	}
+	st.Generation, st.UpdatedAt = next.Generation, next.UpdatedAt
+	return nil
+}
+
+// Init creates the first state. It refuses without an acknowledgement, an
+// operator and a reason, or when state already exists.
+func (s *Store) Init(ackBootstrap bool, operator, reason string, now time.Time) (*State, error) {
+	if !ackBootstrap {
+		return nil, errors.New("state init needs --ack-bootstrap: the first cycle accepts every current multiplier unchecked")
+	}
+	if operator == "" || reason == "" {
+		return nil, errors.New("state init needs an operator and a reason")
+	}
+	unlock, err := s.lock()
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	if _, err := os.Stat(s.path("state.json")); err == nil {
+		return nil, ErrExists
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	st := New(s.profile, Init{Operator: operator, Reason: reason, At: now.UTC()})
+	st.Generation, st.UpdatedAt = 1, now.UTC()
+	if err := s.write(st); err != nil {
+		return nil, err
+	}
+	return st, nil
+}
+
+// write replaces state.json atomically: unique temp file, fsync, rename, fsync dir.
+func (s *Store) write(st *State) error {
+	raw, err := json.MarshalIndent(st, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(s.dir, "state-*.tmp")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.Write(append(raw, '\n')); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp.Name(), s.path("state.json")); err != nil {
+		return err
+	}
+	return syncDir(s.dir)
+}
+
+func syncDir(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return d.Sync()
+}

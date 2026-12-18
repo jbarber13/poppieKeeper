@@ -1,0 +1,118 @@
+package profile
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"math/big"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ethereum/go-ethereum/common"
+	"github.com/stretchr/testify/require"
+)
+
+func TestEmbeddedArbitrumC(t *testing.T) {
+	p, err := Load("arbitrum-c")
+	require.NoError(t, err)
+	require.Equal(t, TierTest, p.Tier)
+	require.Equal(t, uint64(42161), p.ChainID)
+	require.Equal(t, common.HexToAddress("0x9F9C71aDf39Fa22d588011e8f664A6Cefb7Cd3A2"), p.Oracle)
+	require.Equal(t, common.HexToAddress("0xf9E5aD9959547864bD490b849D5c312C243F3064"), p.ExpectedKeeper)
+	require.Equal(t, 30*time.Minute, p.Cadence.Duration)
+	require.Len(t, p.Assets, 83)
+	raw, err := os.ReadFile("profiles/arbitrum-c.json")
+	require.NoError(t, err)
+	sum := sha256.Sum256(raw)
+	require.Equal(t, hex.EncodeToString(sum[:]), p.SHA256)
+
+	a, ok := p.Asset("rAAPL")
+	require.True(t, ok)
+	require.Equal(t, "AAPL", a.Ticker)
+	require.Equal(t, common.HexToAddress("0xaba5e0c80e9f58e391214689fb342049c0d31892"), a.Address)
+	require.Len(t, a.Feeds.All(), 4)
+	// Single-feed names are priced from the all-hours feed only.
+	for _, l := range []string{"rAVGO", "rVTI", "rWMT", "rXOM"} {
+		a, ok := p.Asset(l)
+		require.True(t, ok, l)
+		require.Equal(t, []string{a.Feeds.Alt}, a.Feeds.All(), l)
+	}
+	_, ok = p.Asset("rUSO")
+	require.False(t, ok, "retired")
+	_, ok = p.StockGate.Sessions["overnight"]
+	require.False(t, ok, "overnight is not priced")
+}
+
+func TestLoadRejectsUnknownAndUnsafeNames(t *testing.T) {
+	_, err := Load("nope")
+	require.ErrorContains(t, err, "not embedded")
+	_, err = Load("../profiles/arbitrum-c")
+	require.ErrorContains(t, err, "invalid name")
+}
+
+func TestParseRejectsUnknownField(t *testing.T) {
+	raw, err := os.ReadFile("profiles/arbitrum-c.json")
+	require.NoError(t, err)
+	bad := strings.Replace(string(raw), `"cadence"`, `"cadance": "1m", "cadence"`, 1)
+	_, err = Parse([]byte(bad))
+	require.ErrorContains(t, err, "unknown field")
+}
+
+func TestValidationRules(t *testing.T) {
+	cases := []struct {
+		name string
+		mod  func(*Profile)
+		want string
+	}{
+		{"tier", func(p *Profile) { p.Tier = "staging" }, "tier"},
+		{"chain id", func(p *Profile) { p.ChainID = 0 }, "chain_id"},
+		{"oracle", func(p *Profile) { p.Oracle = common.Address{} }, "oracle: zero address"},
+		{"keeper", func(p *Profile) { p.ExpectedKeeper = common.Address{} }, "expected_keeper: zero address"},
+		{"sequencer", func(p *Profile) { p.SequencerFeed = common.Address{} }, "sequencer_feed: zero address"},
+		{"multicall", func(p *Profile) { p.Multicall = common.Address{} }, "multicall: zero address"},
+		{"cadence", func(p *Profile) { p.Cadence.Duration = 0 }, "cadence must be positive"},
+		{"sequencer grace", func(p *Profile) { p.Keeper.SequencerGrace.Duration = -time.Minute }, "sequencer_grace"},
+		{"mid age", func(p *Profile) { p.DataStreams.MidMaxAge.Overnight.Duration = 0 }, "mid_max_age.overnight"},
+		{"streak", func(p *Profile) { p.Keeper.SkipPageStreak = 0 }, "skip_page_streak"},
+		{"halt streak", func(p *Profile) { p.Keeper.HaltFailureStreak = 0 }, "halt_failure_streak"},
+		{"batch", func(p *Profile) { p.Sender.MaxBatch = 0 }, "max_batch"},
+		{"gas limit", func(p *Profile) { p.Sender.MaxGasLimit = 0 }, "max_gas_limit"},
+		{"fee cap", func(p *Profile) { p.Sender.MaxFeePerGasWei = Wei{} }, "max_fee_per_gas_wei"},
+		{"floor", func(p *Profile) { p.Keeper.BalanceFloorWei = Wei{big.NewInt(0)} }, "balance_floor_wei must be positive"},
+		{"warn below floor", func(p *Profile) { p.Keeper.BalanceWarnWei = Wei{big.NewInt(1)} }, "balance_warn_wei must be at least"},
+		{"spread", func(p *Profile) { p.DataStreams.MaxSpread.Regular = 1.5 }, "max_spread.regular"},
+		{"pauses", func(p *Profile) { p.D21.MaxPausesPerHour = 0 }, "max_pauses_per_hour"},
+		{"stock regular", func(p *Profile) { delete(p.StockGate.Sessions, "regular") }, "stock_gate.sessions.regular is required"},
+		{"stock tolerance", func(p *Profile) {
+			s := p.StockGate.Sessions["extended"]
+			s.Tolerance = 0
+			p.StockGate.Sessions["extended"] = s
+		}, "extended.tolerance"},
+		{"stock session name", func(p *Profile) { p.StockGate.Sessions["weekend"] = p.StockGate.Sessions["regular"] }, "weekend: unknown session"},
+		{"no assets", func(p *Profile) { p.Assets = nil }, "assets: none"},
+		{"duplicate label", func(p *Profile) { p.Assets[1].Label = p.Assets[0].Label }, "duplicate label"},
+		{"duplicate address", func(p *Profile) { p.Assets[1].Address = p.Assets[0].Address }, "duplicate address"},
+		{"zero asset address", func(p *Profile) { p.Assets[0].Address = common.Address{} }, "zero address"},
+		{"empty ticker", func(p *Profile) { p.Assets[0].Ticker = "" }, "label, symbol and ticker"},
+		{"issuer", func(p *Profile) { p.Assets[0].Issuer = "backed" }, "unknown issuer"},
+		{"no feeds", func(p *Profile) { p.Assets[0].Feeds = Feeds{} }, "no Data Streams feed"},
+		{"feed format", func(p *Profile) { p.Assets[0].Feeds.Reg = "0x000b12" }, "feeds.reg"},
+		{"feed case", func(p *Profile) { p.Assets[0].Feeds.Reg = strings.ToUpper(p.Assets[0].Feeds.Reg) }, "feeds.reg"},
+		{"v8 as session feed", func(p *Profile) { p.Assets[0].Feeds.Reg = p.Assets[0].Feeds.Alt }, "feeds.reg"},
+		{"v11 as all-hours feed", func(p *Profile) { p.Assets[0].Feeds.Alt = p.Assets[0].Feeds.Ext }, "feeds.alt"},
+		{"reality beacon", func(p *Profile) { p.Reality.Beacon = common.Address{} }, "reality.beacon"},
+		{"reality grace", func(p *Profile) { p.Reality.PendingGrace.Duration = 0 }, "reality.pending_grace"},
+		{"reality prune", func(p *Profile) { p.Reality.PruneAfter = p.Reality.ExecutionWindow }, "prune_after must exceed"},
+		{"reality ratio", func(p *Profile) { p.Reality.RatioTolerance = 0 }, "ratio_tolerance"},
+		{"reality lookahead", func(p *Profile) { p.Reality.Lookahead.Duration = -time.Hour }, "lookahead must not be negative"},
+		{"reality scan", func(p *Profile) { p.Reality.LogChunkBlocks = 0 }, "log_chunk_blocks"},
+	}
+	for _, c := range cases {
+		p, err := Load("arbitrum-c")
+		require.NoError(t, err)
+		c.mod(p)
+		err = p.Validate()
+		require.ErrorContains(t, err, c.want, c.name)
+	}
+}

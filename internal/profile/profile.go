@@ -1,0 +1,421 @@
+// Package profile is the embedded per-deployment configuration: addresses,
+// assets with their Data Streams feeds, and every threshold.
+package profile
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"embed"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math/big"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/ethereum/go-ethereum/common"
+)
+
+//go:embed profiles/*.json
+var files embed.FS
+
+// Tier is the deployment tier.
+type Tier string
+
+const (
+	TierTest       Tier = "test"
+	TierProduction Tier = "production"
+)
+
+// IssuerReality is the only issuer type today.
+const IssuerReality = "reality"
+
+// Profile is one deployment.
+type Profile struct {
+	Name           string         `json:"name"`
+	Tier           Tier           `json:"tier"`
+	ChainID        uint64         `json:"chain_id"`
+	Oracle         common.Address `json:"oracle"`
+	ExpectedKeeper common.Address `json:"expected_keeper"`
+	SequencerFeed  common.Address `json:"sequencer_feed"`
+	Multicall      common.Address `json:"multicall"`
+	// MulticallMaxCalls caps calls per aggregate3.
+	MulticallMaxCalls int         `json:"multicall_max_calls"`
+	Cadence           Duration    `json:"cadence"`
+	Keeper            Keeper      `json:"keeper"`
+	Sender            Sender      `json:"sender"`
+	DataStreams       DataStreams `json:"data_streams"`
+	StockGate         StockGate   `json:"stock_gate"`
+	Reality           Reality     `json:"reality"`
+	D21               D21         `json:"d21"`
+	Assets            []Asset     `json:"assets"`
+
+	// SHA256 of the embedded file (hex), set by Load.
+	SHA256 string `json:"-"`
+}
+
+// Keeper holds run-level thresholds.
+type Keeper struct {
+	RunTimeout        Duration `json:"run_timeout"`
+	SkipPageStreak    int      `json:"skip_page_streak"`
+	HaltFailureStreak int      `json:"halt_failure_streak"`
+	SequencerGrace    Duration `json:"sequencer_grace"`
+	// MaxHeadLag: the pinned head's timestamp may trail wall clock by at most this.
+	MaxHeadLag Duration `json:"max_head_lag"`
+	// MaxFutureSkew: reports and quotes dated further ahead of now are rejected.
+	MaxFutureSkew   Duration `json:"max_future_skew"`
+	BalanceFloorWei Wei      `json:"balance_floor_wei"`
+	BalanceWarnWei  Wei      `json:"balance_warn_wei"`
+}
+
+// Sender holds transaction limits.
+type Sender struct {
+	GasBufferBps      uint64   `json:"gas_buffer_bps"`
+	GasLimitBufferBps uint64   `json:"gas_limit_buffer_bps"`
+	MaxFeePerGasWei   Wei      `json:"max_fee_per_gas_wei"`
+	MaxGasLimit       uint64   `json:"max_gas_limit"`
+	MaxBatch          int      `json:"max_batch"`
+	ConfirmTimeout    Duration `json:"confirm_timeout"`
+	SignTimeout       Duration `json:"sign_timeout"`
+}
+
+// DataStreams holds the Data Streams input checks.
+type DataStreams struct {
+	ReportMaxAge     Duration  `json:"report_max_age"`
+	MidMaxAge        Sessions  `json:"mid_max_age"`
+	MaxSpread        Fractions `json:"max_spread"`
+	RegularOpenGrace Duration  `json:"regular_open_grace"`
+	FetchConcurrency int       `json:"fetch_concurrency"`
+}
+
+// Sessions is one duration per Data Streams session group.
+type Sessions struct {
+	Regular   Duration `json:"regular"`
+	Extended  Duration `json:"extended"`
+	Overnight Duration `json:"overnight"`
+}
+
+// Fractions is one fraction (0.01 = 1%) per session group.
+type Fractions struct {
+	Regular   float64 `json:"regular"`
+	Extended  float64 `json:"extended"`
+	Overnight float64 `json:"overnight"`
+}
+
+// StockGate is the second-source gate per session ("regular", "extended",
+// "overnight"). A session without an entry is not priced.
+type StockGate struct {
+	Sessions map[string]StockSession `json:"sessions"`
+}
+
+// StockSession is one session's tolerance and quote age.
+type StockSession struct {
+	Tolerance   float64  `json:"tolerance"`
+	MaxQuoteAge Duration `json:"max_quote_age"`
+}
+
+// Reality is the Reality deployment and its gate configuration.
+type Reality struct {
+	Registry       common.Address `json:"registry"`
+	Beacon         common.Address `json:"beacon"`
+	Implementation common.Address `json:"implementation"`
+	// StartBlock: where an empty book starts (0: head minus InitialLookbackBlocks).
+	StartBlock            uint64   `json:"start_block"`
+	InitialLookbackBlocks uint64   `json:"initial_lookback_blocks"`
+	LogChunkBlocks        uint64   `json:"log_chunk_blocks"`
+	Lookahead             Duration `json:"lookahead"`
+	DividendLookahead     Duration `json:"dividend_lookahead"`
+	PendingGrace          Duration `json:"pending_grace"`
+	RegimeGrace           Duration `json:"regime_grace"`
+	RatioTolerance        float64  `json:"ratio_tolerance"`
+	CalendarWindow        Duration `json:"calendar_window"`
+	ExecutionWindow       Duration `json:"execution_window"`
+	PruneAfter            Duration `json:"prune_after"`
+}
+
+// D21 holds the emergency asset freeze limits.
+type D21 struct {
+	MaxPausesPerHour int `json:"max_pauses_per_hour"`
+}
+
+// Asset is one priced name.
+type Asset struct {
+	Label   string         `json:"label"`
+	Symbol  string         `json:"symbol"`
+	Ticker  string         `json:"ticker"`
+	Address common.Address `json:"address"`
+	Issuer  string         `json:"issuer"`
+	Feeds   Feeds          `json:"feeds"`
+}
+
+// Feeds are an asset's Data Streams feed IDs: v11 session feeds and the v8
+// all-hours feed (Alt). Any may be empty.
+type Feeds struct {
+	Reg string `json:"reg,omitempty"`
+	Ext string `json:"ext,omitempty"`
+	On  string `json:"on,omitempty"`
+	Alt string `json:"alt,omitempty"`
+}
+
+// All returns the non-empty feed IDs.
+func (f Feeds) All() []string {
+	var out []string
+	for _, id := range []string{f.Reg, f.Ext, f.On, f.Alt} {
+		if id != "" {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+// Duration is a time.Duration written as "30m".
+type Duration struct{ time.Duration }
+
+func (d Duration) MarshalJSON() ([]byte, error) { return json.Marshal(d.String()) }
+
+func (d *Duration) UnmarshalJSON(b []byte) error {
+	var s string
+	if err := json.Unmarshal(b, &s); err != nil {
+		return fmt.Errorf("duration: want a string like \"30m\"")
+	}
+	v, err := time.ParseDuration(s)
+	if err != nil {
+		return err
+	}
+	d.Duration = v
+	return nil
+}
+
+// Wei is an amount in wei written as a decimal string.
+type Wei struct{ *big.Int }
+
+func (w Wei) MarshalJSON() ([]byte, error) {
+	if w.Int == nil {
+		return json.Marshal("0")
+	}
+	return json.Marshal(w.String())
+}
+
+func (w *Wei) UnmarshalJSON(b []byte) error {
+	var s string
+	if err := json.Unmarshal(b, &s); err != nil {
+		return fmt.Errorf("wei: want a decimal string")
+	}
+	v, ok := new(big.Int).SetString(s, 10)
+	if !ok {
+		return fmt.Errorf("wei: %q is not a decimal integer", s)
+	}
+	w.Int = v
+	return nil
+}
+
+// Load reads and validates the embedded profile name.
+func Load(name string) (*Profile, error) {
+	if !profileRe.MatchString(name) {
+		return nil, fmt.Errorf("profile %q: invalid name", name)
+	}
+	raw, err := files.ReadFile("profiles/" + name + ".json")
+	if err != nil {
+		return nil, fmt.Errorf("profile %q: not embedded", name)
+	}
+	p, err := Parse(raw)
+	if err != nil {
+		return nil, fmt.Errorf("profile %s: %w", name, err)
+	}
+	if p.Name != name {
+		return nil, fmt.Errorf("profile %s: file names itself %q", name, p.Name)
+	}
+	return p, nil
+}
+
+// Parse decodes (unknown fields rejected) and validates a profile.
+func Parse(raw []byte) (*Profile, error) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	var p Profile
+	if err := dec.Decode(&p); err != nil {
+		return nil, err
+	}
+	if err := p.Validate(); err != nil {
+		return nil, err
+	}
+	sum := sha256.Sum256(raw)
+	p.SHA256 = hex.EncodeToString(sum[:])
+	return &p, nil
+}
+
+var (
+	feedRe    = regexp.MustCompile(`^0x[0-9a-f]{64}$`)
+	nameRe    = regexp.MustCompile(`^[A-Za-z0-9.\-]+$`)
+	profileRe = regexp.MustCompile(`^[a-z0-9-]+$`)
+)
+
+// Validate checks addresses, assets, feed IDs and thresholds.
+func (p *Profile) Validate() error {
+	var errs []error
+	bad := func(f string, a ...any) { errs = append(errs, fmt.Errorf(f, a...)) }
+	if p.Name == "" {
+		bad("name is required")
+	}
+	if p.Tier != TierTest && p.Tier != TierProduction {
+		bad("tier %q: want test or production", p.Tier)
+	}
+	if p.ChainID == 0 {
+		bad("chain_id is required")
+	}
+	for f, a := range map[string]common.Address{"oracle": p.Oracle, "expected_keeper": p.ExpectedKeeper,
+		"sequencer_feed": p.SequencerFeed, "multicall": p.Multicall} {
+		if a == (common.Address{}) {
+			bad("%s: zero address", f)
+		}
+	}
+	positive := map[string]time.Duration{
+		"cadence": p.Cadence.Duration, "keeper.run_timeout": p.Keeper.RunTimeout.Duration,
+		"keeper.sequencer_grace": p.Keeper.SequencerGrace.Duration, "keeper.max_head_lag": p.Keeper.MaxHeadLag.Duration,
+		"keeper.max_future_skew": p.Keeper.MaxFutureSkew.Duration, "sender.confirm_timeout": p.Sender.ConfirmTimeout.Duration,
+		"sender.sign_timeout":         p.Sender.SignTimeout.Duration,
+		"data_streams.report_max_age": p.DataStreams.ReportMaxAge.Duration, "data_streams.regular_open_grace": p.DataStreams.RegularOpenGrace.Duration,
+		"data_streams.mid_max_age.regular": p.DataStreams.MidMaxAge.Regular.Duration, "data_streams.mid_max_age.extended": p.DataStreams.MidMaxAge.Extended.Duration,
+		"data_streams.mid_max_age.overnight": p.DataStreams.MidMaxAge.Overnight.Duration,
+	}
+	for f, d := range positive {
+		if d <= 0 {
+			bad("%s must be positive", f)
+		}
+	}
+	ints := map[string]int{"multicall_max_calls": p.MulticallMaxCalls, "keeper.skip_page_streak": p.Keeper.SkipPageStreak,
+		"keeper.halt_failure_streak": p.Keeper.HaltFailureStreak, "sender.max_batch": p.Sender.MaxBatch,
+		"data_streams.fetch_concurrency": p.DataStreams.FetchConcurrency, "d21.max_pauses_per_hour": p.D21.MaxPausesPerHour}
+	for f, v := range ints {
+		if v < 1 {
+			bad("%s must be at least 1", f)
+		}
+	}
+	if p.Sender.MaxGasLimit == 0 {
+		bad("sender.max_gas_limit must be positive")
+	}
+	for f, w := range map[string]Wei{"keeper.balance_floor_wei": p.Keeper.BalanceFloorWei,
+		"keeper.balance_warn_wei": p.Keeper.BalanceWarnWei, "sender.max_fee_per_gas_wei": p.Sender.MaxFeePerGasWei} {
+		if w.Int == nil || w.Sign() <= 0 {
+			bad("%s must be positive", f)
+		}
+	}
+	if p.Keeper.BalanceFloorWei.Int != nil && p.Keeper.BalanceWarnWei.Int != nil && p.Keeper.BalanceWarnWei.Cmp(p.Keeper.BalanceFloorWei.Int) < 0 {
+		bad("keeper.balance_warn_wei must be at least keeper.balance_floor_wei")
+	}
+	for f, v := range map[string]float64{"data_streams.max_spread.regular": p.DataStreams.MaxSpread.Regular,
+		"data_streams.max_spread.extended": p.DataStreams.MaxSpread.Extended, "data_streams.max_spread.overnight": p.DataStreams.MaxSpread.Overnight} {
+		if !(v > 0 && v < 1) {
+			bad("%s must be a fraction in (0, 1)", f)
+		}
+	}
+	if _, ok := p.StockGate.Sessions["regular"]; !ok {
+		bad("stock_gate.sessions.regular is required")
+	}
+	for s, v := range p.StockGate.Sessions {
+		if s != "regular" && s != "extended" && s != "overnight" {
+			bad("stock_gate.sessions.%s: unknown session", s)
+		}
+		if !(v.Tolerance > 0 && v.Tolerance < 1) {
+			bad("stock_gate.sessions.%s.tolerance must be a fraction in (0, 1)", s)
+		}
+		if v.MaxQuoteAge.Duration <= 0 {
+			bad("stock_gate.sessions.%s.max_quote_age must be positive", s)
+		}
+	}
+	errs = append(errs, p.validateAssets()...)
+	return errors.Join(errs...)
+}
+
+func (p *Profile) validateAssets() []error {
+	var errs []error
+	bad := func(f string, a ...any) { errs = append(errs, fmt.Errorf(f, a...)) }
+	if len(p.Assets) == 0 {
+		bad("assets: none")
+	}
+	labels, addrs := map[string]bool{}, map[common.Address]bool{}
+	reality := false
+	for i, a := range p.Assets {
+		at := fmt.Sprintf("assets[%d] %s", i, a.Label)
+		if !nameRe.MatchString(a.Label) || !nameRe.MatchString(a.Symbol) || !nameRe.MatchString(a.Ticker) {
+			bad("%s: label, symbol and ticker are required (letters, digits, '.', '-')", at)
+		}
+		if labels[a.Label] {
+			bad("%s: duplicate label", at)
+		}
+		labels[a.Label] = true
+		if a.Address == (common.Address{}) {
+			bad("%s: zero address", at)
+		}
+		if addrs[a.Address] {
+			bad("%s: duplicate address %s", at, a.Address.Hex())
+		}
+		addrs[a.Address] = true
+		switch a.Issuer {
+		case IssuerReality:
+			reality = true
+		default:
+			bad("%s: unknown issuer %q", at, a.Issuer)
+		}
+		if len(a.Feeds.All()) == 0 {
+			bad("%s: no Data Streams feed", at)
+		}
+		for role, id := range map[string]string{"reg": a.Feeds.Reg, "ext": a.Feeds.Ext, "on": a.Feeds.On, "alt": a.Feeds.Alt} {
+			if id == "" {
+				continue
+			}
+			want := "0x000b"
+			if role == "alt" {
+				want = "0x0008"
+			}
+			if !feedRe.MatchString(id) || !strings.HasPrefix(id, want) {
+				bad("%s: feeds.%s %q: want lowercase 0x + 64 hex starting %s", at, role, id, want)
+			}
+		}
+	}
+	if reality {
+		errs = append(errs, p.Reality.validate()...)
+	}
+	return errs
+}
+
+func (r Reality) validate() []error {
+	var errs []error
+	for f, a := range map[string]common.Address{"registry": r.Registry, "beacon": r.Beacon, "implementation": r.Implementation} {
+		if a == (common.Address{}) {
+			errs = append(errs, fmt.Errorf("reality.%s: zero address", f))
+		}
+	}
+	for f, d := range map[string]time.Duration{"dividend_lookahead": r.DividendLookahead.Duration, "pending_grace": r.PendingGrace.Duration,
+		"regime_grace": r.RegimeGrace.Duration, "calendar_window": r.CalendarWindow.Duration, "execution_window": r.ExecutionWindow.Duration,
+		"prune_after": r.PruneAfter.Duration} {
+		if d <= 0 {
+			errs = append(errs, fmt.Errorf("reality.%s must be positive", f))
+		}
+	}
+	if r.Lookahead.Duration < 0 {
+		errs = append(errs, fmt.Errorf("reality.lookahead must not be negative"))
+	}
+	if r.PruneAfter.Duration <= r.ExecutionWindow.Duration {
+		errs = append(errs, fmt.Errorf("reality.prune_after must exceed reality.execution_window"))
+	}
+	if !(r.RatioTolerance > 0 && r.RatioTolerance < 1) {
+		errs = append(errs, fmt.Errorf("reality.ratio_tolerance must be a fraction in (0, 1)"))
+	}
+	if r.InitialLookbackBlocks == 0 || r.LogChunkBlocks == 0 {
+		errs = append(errs, fmt.Errorf("reality.initial_lookback_blocks and reality.log_chunk_blocks must be positive"))
+	}
+	return errs
+}
+
+// Asset returns the asset with label.
+func (p *Profile) Asset(label string) (Asset, bool) {
+	for _, a := range p.Assets {
+		if a.Label == label {
+			return a, true
+		}
+	}
+	return Asset{}, false
+}
