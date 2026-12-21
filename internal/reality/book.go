@@ -3,6 +3,7 @@ package reality
 import (
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -22,20 +23,48 @@ func BookOf(st *state.State) *Book { return (*Book)(&st.Reality) }
 func (b *Book) init() { (*state.RealityBook)(b).Init() }
 
 // Apply folds events into the book and returns notices worth alerting on
-// (executions before the effective time, trips, unknown executions).
+// (executions before the effective time, trips, unknown executions, updates
+// that change a tracked action). Every event is journalled with what it
+// changed, for a reorg rewind (state.Rewind).
 func (b *Book) Apply(evs []Event) []Notice {
 	b.init()
 	var out []Notice
 	for _, ev := range evs {
+		u := state.RealityUndo{Block: ev.Block, Tx: ev.Tx, Index: ev.Index}
+		// touch journals the action's value before this event changes it.
+		touch := func(id common.Hash) {
+			u.Action = id
+			if old, ok := b.Actions[id]; ok {
+				prev := *old
+				u.Prev = &prev
+			}
+		}
+		trip := func(t Trip) {
+			b.Trips = append(b.Trips, t)
+			u.Trip = true
+			out = append(out, Notice{Kind: NoticeTrip, Trip: &t, Detail: t.Detail})
+		}
 		switch ev.Type {
 		case EventActionCreated:
-			if ev.Action.Kind != KindRebase {
-				continue
-			}
 			a := ev.Action
-			if old, ok := b.Actions[a.ID]; ok {
-				// Already known (for example seen executed first): keep the
-				// execution and cancellation, refresh the rest.
+			old, known := b.Actions[a.ID]
+			if a.Kind != KindRebase {
+				// A tracked rebase updated into another kind explains no
+				// multiplier step any more: cancel it, and page.
+				if known && !old.Cancelled() {
+					touch(a.ID)
+					out = append(out, changed(*old, a, ev))
+					old.CancelledBlock = ev.Block
+				}
+				break
+			}
+			touch(a.ID)
+			if known {
+				// An update (or the creation seen after the execution):
+				// keep the execution and cancellation, refresh the rest.
+				if d := diff(*old, a); d != "" {
+					out = append(out, changed(*old, a, ev))
+				}
 				a.ExecutedBlock, a.ExecutedAt, a.ExecutedTx, a.CancelledBlock = old.ExecutedBlock, old.ExecutedAt, old.ExecutedTx, old.CancelledBlock
 				a.CreatedBlock = old.CreatedBlock
 			}
@@ -47,9 +76,10 @@ func (b *Book) Apply(evs []Event) []Notice {
 			b.Actions[a.ID] = &a
 		case EventActionExecuted:
 			if ev.Action.Kind != KindRebase {
-				continue
+				break
 			}
 			a := ev.Action
+			touch(a.ID)
 			if old, ok := b.Actions[a.ID]; ok {
 				if old.Executed() {
 					out = append(out, Notice{Kind: NoticeDuplicateExecution, Action: *old,
@@ -67,6 +97,7 @@ func (b *Book) Apply(evs []Event) []Notice {
 			}
 		case EventActionCancelled:
 			if a, ok := b.Actions[ev.Action.ID]; ok {
+				touch(a.ID)
 				a.CancelledBlock = ev.Block
 			}
 		case EventRegistryReplaced:
@@ -77,12 +108,10 @@ func (b *Book) Apply(evs []Event) []Notice {
 				// registry against the configured one on every run.
 				out = append(out, Notice{Kind: NoticeRegistryInitialised, Token: ev.Emitter,
 					Detail: fmt.Sprintf("token %s initialised with action registry %s at block %d", ev.Emitter.Hex(), ev.New.Hex(), ev.Block)})
-				continue
+				break
 			}
-			t := Trip{Kind: string(EventRegistryReplaced), Token: ev.Emitter, Block: ev.Block, Tx: ev.Tx,
-				Detail: fmt.Sprintf("action registry %s -> %s", ev.Old.Hex(), ev.New.Hex())}
-			b.Trips = append(b.Trips, t)
-			out = append(out, Notice{Kind: NoticeTrip, Trip: &t, Detail: t.Detail})
+			trip(Trip{Kind: string(EventRegistryReplaced), Token: ev.Emitter, Block: ev.Block, Tx: ev.Tx,
+				Detail: fmt.Sprintf("action registry %s -> %s", ev.Old.Hex(), ev.New.Hex())})
 		case EventDelisted:
 			out = append(out, Notice{Kind: NoticeDelisted, Token: ev.Emitter,
 				Detail: fmt.Sprintf("token %s delisted at block %d (tx %s)", ev.Emitter.Hex(), ev.Block, ev.Tx.Hex())})
@@ -93,13 +122,48 @@ func (b *Book) Apply(evs []Event) []Notice {
 			out = append(out, Notice{Kind: NoticeWindowChanged, Token: ev.Emitter,
 				Detail: fmt.Sprintf("registry execution window changed %v -> %v at block %d (tx %s)", ev.OldValue, ev.NewValue, ev.Block, ev.Tx.Hex())})
 		case EventBeaconUpgraded:
-			t := Trip{Kind: string(EventBeaconUpgraded), Block: ev.Block, Tx: ev.Tx,
-				Detail: fmt.Sprintf("beacon upgraded to %s", ev.New.Hex())}
-			b.Trips = append(b.Trips, t)
-			out = append(out, Notice{Kind: NoticeTrip, Trip: &t, Detail: t.Detail})
+			trip(Trip{Kind: string(EventBeaconUpgraded), Block: ev.Block, Tx: ev.Tx, Detail: fmt.Sprintf("beacon upgraded to %s", ev.New.Hex())})
 		}
+		b.Journal = append(b.Journal, u)
 	}
 	return out
+}
+
+// diff describes what an update changes in a known action ("" for
+// nothing): the token, kind, type, ratio or effective time. A status change
+// is a cancellation (or the execution), not a parameter change.
+func diff(old, a Action) string {
+	var d []string
+	if old.Token != a.Token {
+		d = append(d, fmt.Sprintf("token %s => %s", old.Token.Hex(), a.Token.Hex()))
+	}
+	if old.Kind != a.Kind || old.TypeName != a.TypeName {
+		d = append(d, fmt.Sprintf("type %d %q => %d %q", old.Kind, old.TypeName, a.Kind, a.TypeName))
+	}
+	if old.FromBps != a.FromBps || old.ToBps != a.ToBps {
+		d = append(d, fmt.Sprintf("ratio %d->%d => %d->%d", old.FromBps, old.ToBps, a.FromBps, a.ToBps))
+	}
+	if !old.EffectiveAt.Equal(a.EffectiveAt) {
+		d = append(d, fmt.Sprintf("effective %s => %s", old.EffectiveAt.UTC().Format(time.RFC3339), a.EffectiveAt.UTC().Format(time.RFC3339)))
+	}
+	return strings.Join(d, "; ")
+}
+
+// changed is the notice for an update that changes a tracked action.
+func changed(old, a Action, ev Event) Notice {
+	d := diff(old, a)
+	if d == "" {
+		d = fmt.Sprintf("kind %d => %d", old.Kind, a.Kind)
+	}
+	when := "open"
+	switch {
+	case old.Executed():
+		when = fmt.Sprintf("executed at block %d", old.ExecutedBlock)
+	case old.Cancelled():
+		when = fmt.Sprintf("cancelled at block %d", old.CancelledBlock)
+	}
+	return Notice{Kind: NoticeActionChanged, Action: a, Token: old.Token,
+		Detail: fmt.Sprintf("action %s (%s) updated at block %d (tx %s): %s", a.ID.Hex(), when, ev.Block, ev.Tx.Hex(), d)}
 }
 
 // Prune drops actions whose effective time is older than keep, and their
@@ -165,6 +229,7 @@ const (
 	NoticeDelisted            NoticeKind = "reality_delisted"
 	NoticeRelisted            NoticeKind = "reality_relisted"
 	NoticeWindowChanged       NoticeKind = "reality_execution_window_changed"
+	NoticeActionChanged       NoticeKind = "reality_action_changed"
 )
 
 // Notice is something Apply saw that should be alerted on.
@@ -172,7 +237,8 @@ type Notice struct {
 	Kind   NoticeKind
 	Action Action
 	Trip   *Trip
-	// Token: the emitting token (NoticeRegistryInitialised).
+	// Token: the emitting token (NoticeRegistryInitialised), the action's
+	// token before the update (NoticeActionChanged).
 	Token  common.Address
 	Detail string
 }

@@ -74,6 +74,89 @@ type RealityBook struct {
 	Alerted map[string]time.Time `json:"alerted"`
 	// Delisted: tokens seen with isDelisted() true. Sticky until cleared.
 	Delisted map[common.Address]time.Time `json:"delisted"`
+	// Journal: every log applied since the oldest checkpoint, in chain
+	// order, with what it changed (a reorg undoes it; a rescan skips it).
+	Journal []RealityUndo `json:"journal,omitempty"`
+}
+
+// RealityUndo is one applied log and the book change it made.
+type RealityUndo struct {
+	Block uint64      `json:"block"`
+	Tx    common.Hash `json:"tx"`
+	Index uint        `json:"index"`
+	// Action is the action the log changed, Prev that action before (nil:
+	// it did not exist).
+	Action common.Hash    `json:"action,omitzero"`
+	Prev   *RealityAction `json:"prev,omitempty"`
+	// Trip: the log appended a trip.
+	Trip bool `json:"trip,omitempty"`
+}
+
+// Applied reports whether the log (tx, index) is in the journal.
+func (b *RealityBook) Applied(tx common.Hash, index uint) bool {
+	for _, u := range b.Journal {
+		if u.Tx == tx && u.Index == index {
+			return true
+		}
+	}
+	return false
+}
+
+// Checkpoint records the follower cursor as a rewind point, at most one
+// every depth/16 blocks. It keeps the newest point at least depth behind
+// the cursor and every newer one, and drops journal entries at or below
+// the oldest point kept.
+func (s *State) Checkpoint(depth uint64) {
+	c := s.Follower
+	if c.Hash == (common.Hash{}) {
+		return
+	}
+	cps := s.Checkpoints
+	if len(cps) == 0 || c.Number >= cps[len(cps)-1].Number+max(1, depth/16) {
+		cps = append(cps, c)
+	}
+	for len(cps) > 1 && cps[1].Number+depth <= c.Number {
+		cps = cps[1:]
+	}
+	s.Checkpoints = cps
+	j := s.Reality.Journal
+	for len(j) > 0 && j[0].Block <= cps[0].Number {
+		j = j[1:]
+	}
+	s.Reality.Journal = j
+}
+
+// Rewind undoes, newest first, the book changes of logs after c and moves
+// the follower cursor back to c (a checkpoint still canonical after a
+// reorg). It returns how many logs it undid.
+func (s *State) Rewind(c Cursor) int {
+	b := &s.Reality
+	b.Init()
+	n := 0
+	for len(b.Journal) > 0 && b.Journal[len(b.Journal)-1].Block > c.Number {
+		u := b.Journal[len(b.Journal)-1]
+		b.Journal = b.Journal[:len(b.Journal)-1]
+		n++
+		switch {
+		case u.Trip:
+			for i := len(b.Trips) - 1; i >= 0; i-- {
+				if b.Trips[i].Block == u.Block && b.Trips[i].Tx == u.Tx {
+					b.Trips = append(b.Trips[:i], b.Trips[i+1:]...)
+					break
+				}
+			}
+		case u.Action != (common.Hash{}) && u.Prev == nil:
+			delete(b.Actions, u.Action)
+		case u.Action != (common.Hash{}):
+			prev := *u.Prev
+			b.Actions[u.Action] = &prev
+		}
+	}
+	for len(s.Checkpoints) > 0 && s.Checkpoints[len(s.Checkpoints)-1].Number > c.Number {
+		s.Checkpoints = s.Checkpoints[:len(s.Checkpoints)-1]
+	}
+	s.Follower = c
+	return n
 }
 
 // Init allocates nil maps.

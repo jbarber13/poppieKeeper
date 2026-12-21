@@ -170,6 +170,7 @@ func TestValidationRules(t *testing.T) {
 		{"reality ratio", func(p *Profile) { p.Reality.RatioTolerance = 0 }, "ratio_tolerance"},
 		{"reality lookahead", func(p *Profile) { p.Reality.Lookahead.Duration = -time.Hour }, "lookahead must not be negative"},
 		{"follower range", func(p *Profile) { p.Follower.MaxRangeBlocks = 0 }, "follower.max_range_blocks"},
+		{"reorg depth", func(p *Profile) { p.Follower.ReorgDepth = p.Follower.PinDepth }, "follower.reorg_depth must exceed follower.pin_depth"},
 		{"state store", func(p *Profile) { p.State.Store = "s3" }, `state.store "s3"`},
 		{"state bucket on file", func(p *Profile) { p.State.Bucket = "poppie-keeper-state" }, "state.bucket and state.prefix need"},
 		{"state gcs bucket", func(p *Profile) { p.State = StateStore{Store: StoreGCS} }, `state.bucket "": want a GCS bucket name`},

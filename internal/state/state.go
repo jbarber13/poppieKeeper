@@ -34,6 +34,8 @@ type State struct {
 	Reality  RealityBook      `json:"reality"`
 	Calendar []CalendarEvent  `json:"calendar"`
 	Follower Cursor           `json:"follower"`
+	// Checkpoints are earlier follower cursors a reorg rewinds to (oldest first).
+	Checkpoints []Cursor `json:"checkpoints,omitempty"`
 	// Alerts are dedupe marks: last sent time by "code|subject".
 	Alerts   map[string]time.Time `json:"alerts"`
 	Runs     []Run                `json:"runs"`

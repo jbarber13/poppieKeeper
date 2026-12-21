@@ -161,3 +161,24 @@ its config digest. The signer set and f are read at the cycle's pinned block fro
 profile's `data_streams.verifier_proxy` names for the digest (`getVerifier`; storage of `Verifier 2.0.0`, any other
 version is refused). This trusts the RPC as every other chain read does. A report that fails, or whose config
 cannot be read, is never priced and pages (`report_unverified`).
+
+## Reality registry and reorgs
+
+The log follower folds Reality's registry, token and beacon events into the state's book (POP-99). An
+`ActionUpdated` for an action already in the book that changes its token, type, ratio or effective time pages
+`reality_action_changed` with the old and new values (also after the action executed); a status change is a
+cancellation, not a parameter change, and an update to an action never seen is a new action. An update on a token
+the profile does not list is logged as `reality_action_changed_unlisted`. An update that turns a tracked rebase
+into another kind cancels it (it explains no multiplier step). The gate reads the updated book at the next cycle,
+so a moved effective time moves the `split_pending` hold with it.
+
+Every applied log is journalled with the book change it made, and the state keeps follower checkpoints (one every
+`follower.reorg_depth`/16 blocks, reaching `follower.reorg_depth` back; 4000 blocks, about 17 minutes, on
+`arbitrum-c`). When the cursor block's hash changes, the keeper rewinds the cursor to the newest checkpoint still
+canonical, undoes the journalled changes after it, pages `reorg_detected` and rescans; a log already applied is
+never applied twice (keyed by transaction hash and log index). Names hold as `follower_catching_up` until the
+rescan is synced. A reorg deeper than every checkpoint, or one whose checkpoints cannot be read, halts and stops the
+follower as before. Pages already sent and pushes that landed on the dropped branch are not undone.
+
+Open (no free vendor path): Ethereum mainnet support, and cross-checking Reality dividends against a second
+corporate-action source.

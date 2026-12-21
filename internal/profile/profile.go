@@ -95,6 +95,10 @@ type Follower struct {
 	// MaxRangeBlocks is the widest eth_getLogs range tried; it halves on a
 	// range-limit error.
 	MaxRangeBlocks uint64 `json:"max_range_blocks"`
+	// ReorgDepth: how far back the follower keeps rewind points. A reorg of
+	// the cursor block rewinds to the newest point still canonical and
+	// rescans; one deeper than this halts.
+	ReorgDepth uint64 `json:"reorg_depth"`
 }
 
 // DataStreams holds the Data Streams input checks.
@@ -372,6 +376,9 @@ func (p *Profile) Validate() error {
 	}
 	if p.Follower.InitialLookbackBlocks == 0 || p.Follower.MaxRangeBlocks == 0 {
 		bad("follower.initial_lookback_blocks and follower.max_range_blocks must be positive")
+	}
+	if p.Follower.ReorgDepth <= p.Follower.PinDepth {
+		bad("follower.reorg_depth must exceed follower.pin_depth")
 	}
 	if p.Sender.MaxGasLimit == 0 {
 		bad("sender.max_gas_limit must be positive")

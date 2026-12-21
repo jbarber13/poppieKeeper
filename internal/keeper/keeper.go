@@ -76,11 +76,12 @@ type Keeper struct {
 	byAddr map[common.Address]profile.Asset
 
 	batches    chan chain.Batch
-	synced     bool         // the last batch reached the safe block
-	block      issuer.Block // the last applied batch's block
-	pending    bool         // a push cycle waits for the follower
-	stopped    bool         // the follower stopped (reorg)
-	held       string       // why the last poll held issuer state (log endpoint mismatch)
+	follow     context.Context // the follower's context (Start)
+	synced     bool            // the last batch reached the safe block
+	block      issuer.Block    // the last applied batch's block
+	pending    bool            // a push cycle waits for the follower
+	stopped    bool            // the follower stopped (a reorg it could not rewind)
+	held       string          // why the last poll held issuer state (log endpoint mismatch)
 	followErrs int
 	pauses     []pauseReq
 	lastSave   time.Time
@@ -118,6 +119,7 @@ func New(ctx context.Context, d Deps) (*Keeper, error) {
 		return nil, fmt.Errorf("load state: %w", err)
 	}
 	k.st = st
+	st.Checkpoint(p.Follower.ReorgDepth) // the loaded cursor is a rewind point
 	head, err := d.Client.Safe(ctx)
 	if err != nil {
 		return nil, err
@@ -156,16 +158,21 @@ func New(ctx context.Context, d Deps) (*Keeper, error) {
 // Start starts the log follower from the state cursor. Batches wait until
 // the main loop (or Sync) reads them.
 func (k *Keeper) Start(ctx context.Context) {
+	k.batches, k.follow = make(chan chain.Batch, 4), ctx
+	k.startFollower()
+}
+
+// startFollower runs a follower from the state cursor.
+func (k *Keeper) startFollower() {
 	filters := []issuer.Filter{k.oracle.Filter()}
 	for _, is := range k.d.Issuers.All() {
 		filters = append(filters, is.Filter())
 	}
 	f := chain.NewFollower(k.d.Client, k.p, filters...)
-	k.batches = make(chan chain.Batch, 4)
-	cursor := k.st.Follower
+	ctx, cursor := k.follow, k.st.Follower
 	go func() {
 		if err := f.Run(ctx, cursor, k.batches); err != nil && ctx.Err() == nil {
-			k.log.Error("log follower stopped", "event", "follower_stopped", "error", err.Error())
+			k.log.Warn("log follower stopped", "event", "follower_stopped", "error", err.Error())
 		}
 	}()
 }
@@ -212,7 +219,8 @@ func (k *Keeper) Run(ctx context.Context) error {
 	return k.fatal
 }
 
-// ErrStopped is Sync on a follower that stopped (reorg).
+// ErrStopped is Sync on a follower that stopped (a reorg deeper than its
+// checkpoints).
 var ErrStopped = errors.New("log follower stopped")
 
 // Sync applies follower batches until one is synced to the safe block as of
@@ -262,11 +270,7 @@ func (k *Keeper) handleBatch(ctx context.Context, b chain.Batch) {
 		}
 		return
 	case b.Reorg:
-		k.stopped, k.synced = true, false
-		reason := fmt.Sprintf("reorg_detected: block %d (%s) is no longer canonical; the log follower stopped", b.Block.Number, b.Block.Hash.Hex())
-		k.st.Halt.Tripped, k.st.Halt.Reason, k.st.Halt.At = true, reason, now
-		k.route(alert.Alert{Code: CodeReorg, Block: b.Block.Number, Detail: reason, Subject: b.Block.Hash.Hex()}, now)
-		k.save()
+		k.rewind(ctx, b.Block, now)
 		return
 	}
 	k.followErrs, k.held = 0, ""
@@ -276,6 +280,7 @@ func (k *Keeper) handleBatch(ctx context.Context, b chain.Batch) {
 		k.route(alert.Alert{Code: al.Code, Asset: al.Asset, Detail: al.Detail, Block: b.Block.Number,
 			Subject: fmt.Sprintf("%s@%d", al.Asset, b.Block.Number)}, now)
 	}
+	k.st.Checkpoint(k.p.Follower.ReorgDepth)
 	k.block, k.synced = b.Block, b.Synced
 	for _, l := range b.Logs {
 		if e, ok := chain.DecodeEvent(k.p.Oracle, l); ok && e.Name == "AdminPriceForced" {
@@ -289,6 +294,47 @@ func (k *Keeper) handleBatch(ctx context.Context, b chain.Batch) {
 	if changed || now.Sub(k.lastSave) >= saveEvery {
 		k.save()
 	}
+}
+
+// rewind answers a reorg of the cursor block: the cursor goes back to the
+// newest checkpoint still canonical, the Reality effects of the logs after
+// it are undone, reorg_detected pages and the follower rescans from there
+// (names hold until it is synced again). A reorg deeper than every
+// checkpoint, or one whose checkpoints cannot be read, halts and stops the
+// follower.
+func (k *Keeper) rewind(ctx context.Context, lost issuer.Block, now time.Time) {
+	k.synced = false
+	from := k.st.Follower.Number
+	to, err := k.canonical(ctx)
+	if err != nil {
+		k.stopped = true
+		reason := fmt.Sprintf("reorg_detected: block %d (%s) is no longer canonical and %v; the log follower stopped", lost.Number, lost.Hash.Hex(), err)
+		k.st.Halt.Tripped, k.st.Halt.Reason, k.st.Halt.At = true, reason, now
+		k.route(alert.Alert{Code: CodeReorg, Block: lost.Number, Detail: reason, Subject: lost.Hash.Hex()}, now)
+		k.save()
+		return
+	}
+	undone := k.st.Rewind(to)
+	k.route(alert.Alert{Code: CodeReorg, Block: lost.Number, Subject: lost.Hash.Hex(),
+		Detail: fmt.Sprintf("block %d (%s) is no longer canonical: log cursor rewound from %d to %d, %d Reality log(s) undone, rescanning",
+			lost.Number, lost.Hash.Hex(), from, to.Number, undone)}, now)
+	k.save()
+	k.startFollower()
+}
+
+// canonical is the newest checkpoint whose block is still canonical.
+func (k *Keeper) canonical(ctx context.Context) (state.Cursor, error) {
+	for i := len(k.st.Checkpoints) - 1; i >= 0; i-- {
+		cp := k.st.Checkpoints[i]
+		b, err := k.d.Client.BlockAt(ctx, cp.Number)
+		if err != nil {
+			return state.Cursor{}, fmt.Errorf("checkpoint %d is unreadable: %w", cp.Number, err)
+		}
+		if b.Hash == cp.Hash {
+			return cp, nil
+		}
+	}
+	return state.Cursor{}, fmt.Errorf("no checkpoint within follower.reorg_depth (%d blocks) is canonical", k.p.Follower.ReorgDepth)
 }
 
 // ApplyOperator applies new operator-log entries in order and saves.

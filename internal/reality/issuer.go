@@ -78,7 +78,7 @@ func (x *Issuer) Apply(st *state.State, logs []types.Log, to issuer.Block) []iss
 	var evs []Event
 	var out []issuer.Alert
 	for _, l := range logs {
-		if l.Removed || l.BlockNumber <= st.Follower.Number || l.BlockNumber > to.Number {
+		if l.Removed || l.BlockNumber <= st.Follower.Number || l.BlockNumber > to.Number || (*state.RealityBook)(b).Applied(l.TxHash, l.Index) {
 			continue
 		}
 		ev, ok, err := Decode(l)
@@ -91,6 +91,7 @@ func (x *Issuer) Apply(st *state.State, logs []types.Log, to issuer.Block) []iss
 		if err != nil {
 			t := Trip{Kind: TripUndecodable, Block: l.BlockNumber, Tx: l.TxHash, Detail: err.Error()}
 			b.Trips = append(b.Trips, t)
+			b.Journal = append(b.Journal, state.RealityUndo{Block: l.BlockNumber, Tx: l.TxHash, Index: l.Index, Trip: true})
 			out = append(out, issuer.Alert{Code: CodeLogUndecodable, Asset: l.Address.Hex(), Detail: err.Error()})
 			continue
 		}
@@ -109,7 +110,19 @@ func (x *Issuer) Apply(st *state.State, logs []types.Log, to issuer.Block) []iss
 		if subject == (common.Address{}) {
 			subject = n.Action.Token
 		}
-		out = append(out, issuer.Alert{Code: string(n.Kind), Asset: x.label(subject), Detail: n.Detail})
+		code := string(n.Kind)
+		if n.Kind == NoticeActionChanged {
+			// Pages only for a listed token (before or after the update).
+			_, before := x.tokens[n.Token]
+			_, after := x.tokens[n.Action.Token]
+			if after && !before {
+				subject = n.Action.Token
+			}
+			if !before && !after {
+				code = CodeActionChangedUnlisted
+			}
+		}
+		out = append(out, issuer.Alert{Code: code, Asset: x.label(subject), Detail: n.Detail})
 	}
 	b.Prune(to.Time, x.cfg.PruneAfter)
 	return out

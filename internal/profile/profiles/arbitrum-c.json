@@ -31,7 +31,8 @@
     "pin_depth": 20,
     "start_block": 0,
     "initial_lookback_blocks": 43200000,
-    "max_range_blocks": 1000000
+    "max_range_blocks": 1000000,
+    "reorg_depth": 4000
   },
   "data_streams": {
     "report_max_age": "10m",

@@ -38,6 +38,9 @@ const (
 	CodeLogUndecodable     = "reality_log_undecodable"
 	CodeDelisted           = "reality_delisted"
 	CodeRelisted           = "reality_relisted"
+	// CodeActionChangedUnlisted: a registry update changed an action of a
+	// token the profile does not list (logged, not paged).
+	CodeActionChangedUnlisted = "reality_action_changed_unlisted"
 
 	AlertBootstrap           = "multiplier_bootstrapped"
 	AlertActionUnexecuted    = "registry_action_unexecuted"

@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"math/big"
 	"testing"
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/gfx-labs/ghost/utility/multicall"
 	"github.com/holiman/uint256"
 	"github.com/stretchr/testify/require"
@@ -180,8 +182,11 @@ func actionData(eff time.Time, kind, status uint8, from, to uint64) []byte {
 	return d
 }
 
+// actionLog builds a registry log; its transaction hash is distinct per
+// (topic, id, block), as (tx hash, log index) is on chain.
 func actionLog(topic common.Hash, id common.Hash, block uint64, at time.Time, eff time.Time, status uint8) types.Log {
 	return types.Log{Address: registry, BlockNumber: block, BlockTimestamp: uint64(at.Unix()),
+		TxHash: crypto.Keccak256Hash(topic[:], id[:], word64(block)),
 		Topics: []common.Hash{topic, id, common.BytesToHash(soxxTok.Bytes())}, Data: actionData(eff, 0, status, 10000, 30000)}
 }
 
@@ -566,4 +571,79 @@ func TestExecutionBetweenPinAndLandingIsExplained(t *testing.T) {
 	require.NotEqual(t, CodeUnexplainedChange, v.Code)
 	require.True(t, v.Pass, v.Detail)
 	require.NotEmpty(t, v.Explained)
+}
+
+// POP-99: an ActionUpdated that changes a tracked action pages
+// reality_action_changed with the old and new values, and the gate works
+// from the new values at the next cycle.
+func TestActionUpdatedChangesTrackedAction(t *testing.T) {
+	e := newEnv(t)
+	e.now = eff.Add(30 * time.Minute)
+	px := map[string]float64{"SOXX": 300}
+	// First seen as an update of an action never seen: new, no change page.
+	c := created(e.block - 10)
+	e.logs = append(e.logs, c)
+	v := e.run(px, "rSOXX")
+	require.Equal(t, CodeSplitPending, v["rSOXX"].Code, "effective, not executed: held")
+	require.NotContains(t, codes(e.alerts), string(NoticeActionChanged))
+
+	// Re-emitted unchanged (an update that changes nothing): no page.
+	same := c
+	same.BlockNumber, same.TxHash = e.block-10, common.Hash{0x51}
+	e.logs = append(e.logs, same)
+	e.run(px, "rSOXX")
+	require.Empty(t, e.alerts)
+
+	// Moved a day later at 10000->20000: paged with old and new values; the
+	// hold is re-evaluated (before the new effective time the name prices).
+	later := eff.Add(24 * time.Hour)
+	up := actionLog(TopicActionUpdated, common.Hash{1}, e.block-10, e.now, later, StatusValid)
+	up.Data = actionData(later, 0, StatusValid, 10000, 20000)
+	e.logs = append(e.logs, up)
+	v = e.run(px, "rSOXX")
+	require.Equal(t, []issuer.Alert{{Code: "reality_action_changed", Asset: "rSOXX",
+		Detail: "action " + common.Hash{1}.Hex() + " (open) updated at block " + fmt.Sprint(up.BlockNumber) + " (tx " + up.TxHash.Hex() +
+			"): ratio 10000->30000 => 10000->20000; effective 2026-11-05T07:00:00Z => 2026-11-06T07:00:00Z"}}, e.alerts)
+	require.Equal(t, decide.Page, decide.ClassOf(e.alerts[0].Code))
+	require.True(t, v["rSOXX"].Pass, v["rSOXX"].Detail)
+	require.Equal(t, uint64(20000), e.st.Reality.Actions[common.Hash{1}].ToBps)
+
+	// Executed, then updated: still pages, and the execution is kept.
+	e.now = later.Add(time.Hour)
+	e.logs = append(e.logs, actionLog(TopicActionExecuted, common.Hash{1}, e.block-20, e.now, later, StatusExecuted))
+	e.run(px, "rSOXX")
+	post := actionLog(TopicActionUpdated, common.Hash{1}, e.block-10, e.now, later.Add(time.Hour), StatusValid)
+	e.logs = append(e.logs, post)
+	e.run(px, "rSOXX")
+	require.Len(t, e.alerts, 1)
+	require.Equal(t, "reality_action_changed", e.alerts[0].Code)
+	require.Contains(t, e.alerts[0].Detail, "(executed at block ")
+	require.True(t, e.st.Reality.Actions[common.Hash{1}].Executed())
+}
+
+// An update to an action of a token the profile does not list is logged
+// (info), not paged; one that turns a tracked rebase into another kind
+// cancels it and pages.
+func TestActionUpdatedUnlistedAndKindChange(t *testing.T) {
+	e := newEnv(t)
+	other := common.HexToAddress("0x00000000000000000000000000000000000000cc")
+	mk := func(id common.Hash, tok common.Address, block uint64, kind uint8, to uint64) types.Log {
+		l := actionLog(TopicActionUpdated, id, block, eff.Add(-time.Hour), eff, StatusValid)
+		l.Topics[2] = common.BytesToHash(tok.Bytes())
+		l.Data = actionData(eff, kind, StatusValid, 10000, to)
+		return l
+	}
+	e.reg.Apply(e.st, []types.Log{mk(common.Hash{2}, other, 950, 0, 30000), mk(common.Hash{3}, soxxTok, 951, 0, 30000)}, issuer.Block{Number: 960, Time: eff})
+	al := e.reg.Apply(e.st, []types.Log{mk(common.Hash{2}, other, 965, 0, 40000)}, issuer.Block{Number: 970, Time: eff})
+	require.Len(t, al, 1)
+	require.Equal(t, CodeActionChangedUnlisted, al[0].Code)
+	require.Equal(t, other.Hex(), al[0].Asset)
+	require.Equal(t, decide.Info, decide.ClassOf(al[0].Code))
+
+	al = e.reg.Apply(e.st, []types.Log{mk(common.Hash{3}, soxxTok, 975, 2, 30000)}, issuer.Block{Number: 980, Time: eff})
+	require.Len(t, al, 1)
+	require.Equal(t, "reality_action_changed", al[0].Code)
+	require.Equal(t, "rSOXX", al[0].Asset)
+	require.Contains(t, al[0].Detail, "type 0 \"Rebase\" => 2 \"Rebase\"")
+	require.True(t, e.st.Reality.Actions[common.Hash{3}].Cancelled(), "no longer explains a multiplier step")
 }

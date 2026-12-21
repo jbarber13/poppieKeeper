@@ -24,6 +24,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/oku-trade/poppie/internal/decide"
+	"github.com/oku-trade/poppie/internal/keeper"
 	"github.com/oku-trade/poppie/internal/profile"
 	"github.com/oku-trade/poppie/internal/reality"
 	"github.com/oku-trade/poppie/internal/state"
@@ -396,4 +397,52 @@ func TestRealityBeaconUpgrade(t *testing.T) {
 	res = h.run()
 	require.Equal(t, reality.CodeBeaconChanged, skipCode(res, "rAAPL"), "trip persists")
 	require.Empty(t, res.Pushed)
+}
+
+// TestReorgRewindsAndRescans (POP-99): blocks the keeper already applied (a
+// new registry action and a registry replacement on rAAPL) are reorged
+// out by a longer branch with another action. The keeper pages
+// reorg_detected once, rewinds to its checkpoint, undoes both, applies the
+// new branch and keeps pricing: no halt, no trip left behind.
+func TestReorgRewindsAndRescans(t *testing.T) {
+	h := newRealityHarness(t, pickReality("rAAPL", "rNVDA"))
+	a := h.assets[0]
+	h.refreshFeeds(fakes.StatusRegular)
+	res := h.run()
+	require.Len(t, res.Pushed, 2, "%+v", res.Skipped)
+
+	var snap hexutil.Big
+	require.NoError(t, h.rpc.CallContext(h.ctx, &snap, "evm_snapshot"))
+	gone, kept := common.HexToHash("0xb1"), common.HexToHash("0xb2")
+	later := h.now().Add(30 * 24 * time.Hour)
+	h.createAction(gone, a.Address, later, 10000, 20000)
+	b := new(ghostabi.Builder)
+	b.Address(common.HexToAddress("0xd0d0"))
+	h.sendAs(realityAdminSafe, a.Address, b.Finish([]byte{0x79, 0xc3, 0x6a, 0x7f}))
+	h.sync()
+	st := h.k.State()
+	require.Contains(t, st.Reality.Actions, gone)
+	require.Len(t, st.Reality.Trips, 1)
+	reorged := h.head()
+
+	var ok bool
+	require.NoError(t, h.rpc.CallContext(h.ctx, &ok, "evm_revert", snap))
+	require.True(t, ok)
+	h.createAction(kept, a.Address, later, 10000, 30000)
+	for h.head() <= reorged {
+		h.mine()
+	}
+	h.logs.Reset()
+	h.sync()
+	st = h.k.State()
+	require.Equal(t, []string{keeper.CodeReorg}, h.logs.pages(), h.logs.String())
+	require.Contains(t, h.logs.String(), "Reality log(s) undone, rescanning")
+	require.NotContains(t, st.Reality.Actions, gone)
+	require.Equal(t, uint64(30000), st.Reality.Actions[kept].ToBps)
+	require.Empty(t, st.Reality.Trips)
+	require.False(t, st.Halt.Tripped)
+
+	h.refreshFeeds(fakes.StatusRegular)
+	res = h.run()
+	require.Len(t, res.Pushed, 2, "%+v", res.Skipped)
 }
