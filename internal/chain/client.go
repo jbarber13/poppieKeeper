@@ -382,6 +382,27 @@ func (c *Client) Receipt(ctx context.Context, tx common.Hash) (*types.Receipt, e
 	})
 }
 
+// Tx is the part of a transaction the monitor attributes events with.
+type Tx struct {
+	From  common.Address `json:"from"`
+	Input hexutil.Bytes  `json:"input"`
+}
+
+// TxByHash is transaction h's sender and input, by quorum (ErrNoBlock: unknown).
+func (c *Client) TxByHash(ctx context.Context, h common.Hash) (Tx, error) {
+	return vote(ctx, c, "eth_getTransactionByHash", func(t Tx) string { return t.From.Hex() + t.Input.String() },
+		func(ctx context.Context, rc *rpc.Client) (Tx, error) {
+			var t *Tx
+			if err := rc.CallContext(ctx, &t, "eth_getTransactionByHash", h); err != nil {
+				return Tx{}, fmt.Errorf("rpc: transaction: %w", err)
+			}
+			if t == nil {
+				return Tx{}, fmt.Errorf("rpc: transaction %s: %w", h.Hex(), ErrNoBlock)
+			}
+			return *t, nil
+		})
+}
+
 // Logs runs eth_getLogs over [from, to] on the log endpoint.
 func (c *Client) Logs(ctx context.Context, from, to uint64, addrs []common.Address, topics []common.Hash) ([]types.Log, error) {
 	if err := c.logs.check(ctx, c.chainID, c.profile); err != nil {
