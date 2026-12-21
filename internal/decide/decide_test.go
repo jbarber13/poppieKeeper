@@ -577,6 +577,7 @@ func TestHaltLatch(t *testing.T) {
 
 func TestBalanceWarnAndSourceAlerts(t *testing.T) {
 	f := newFixture(t)
+	f.p.Keeper.BalanceWarnWei = profile.Wei{Int: big.NewInt(20_000_000_000_000_000)}
 	f.in.Snapshot.Balance = big.NewInt(10_000_000_000_000_000)
 	out := f.run()
 	require.Len(t, out.Pushes(), 2)

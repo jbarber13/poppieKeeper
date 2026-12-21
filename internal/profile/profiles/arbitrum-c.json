@@ -16,7 +16,7 @@
     "max_head_lag": "2m",
     "max_future_skew": "30s",
     "balance_floor_wei": "5000000000000000",
-    "balance_warn_wei": "20000000000000000"
+    "balance_warn_wei": "5000000000000000"
   },
   "sender": {
     "gas_buffer_bps": 2000,
@@ -53,7 +53,7 @@
   "stock_gate": {
     "sessions": {
       "regular": {
-        "tolerance": 0.02,
+        "tolerance": 0.01,
         "max_quote_age": "5m"
       }
     }

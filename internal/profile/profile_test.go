@@ -42,7 +42,7 @@ func TestEmbeddedArbitrumC(t *testing.T) {
 	}
 	_, ok = p.Asset("rUSO")
 	require.False(t, ok, "retired")
-	require.Equal(t, StockGate{Sessions: map[string]StockSession{"regular": {Tolerance: 0.02, MaxQuoteAge: Duration{5 * time.Minute}}}},
+	require.Equal(t, StockGate{Sessions: map[string]StockSession{"regular": {Tolerance: 0.01, MaxQuoteAge: Duration{5 * time.Minute}}}},
 		p.StockGate, "gate on, regular only: the IEX feed trades 08:00-17:00 ET and covers no whole other session (K-19)")
 	require.Equal(t, StateStore{}, p.State, "the file store (POPPIE_STATE_DIR)")
 	p.State = StateStore{Store: StoreGCS, Bucket: "poppie-keeper-state", Prefix: "keeper/arbitrum-c"}
