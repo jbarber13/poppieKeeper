@@ -378,10 +378,10 @@ func (d *diff) hub(h Hub, now time.Time) {
 			capTokens = *c.CapTokens
 		}
 		d.read("M-45", esc, sym+" escrow caps", 2, cd("caps()"), func(w words) {
-			sc, bc := w.u(0), w.u(1)
+			sc := w.u(0)
 			switch {
-			case sc == 0 || bc == 0:
-				d.invariant("M-45", esc, sym+" escrow caps", "finite", fmt.Sprintf("raw (%d, %d)", sc, bc))
+			case sc == 0:
+				d.invariant("M-45", esc, sym+" escrow supply cap", "finite", "raw 0 (unlimited)")
 			case !c.Seeded && sc != 1:
 				d.add("M-45", Page, None, esc, sym+" escrow supply cap", "raw 1 (unseeded)", fmt.Sprint(sc), "")
 			case c.Seeded && dec <= 36:

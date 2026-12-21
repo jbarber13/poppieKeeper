@@ -128,7 +128,7 @@ func (w *world) answer(to common.Address, sig string, arg common.Address) []byte
 		if c.Retired != "" || !c.Seeded {
 			return ws(1, 1)
 		}
-		return ws(rawCap(new(big.Int).Mul(big.NewInt(int64(h.EscrowCapTokens)), one18)), 1)
+		return ws(rawCap(new(big.Int).Mul(big.NewInt(int64(h.EscrowCapTokens)), one18)), 0) // live escrows have borrow cap raw 0: no IRM, not borrowable
 	case "governorAdmin()":
 		return ws(m.Roles.VaultGovernor)
 	case "feeReceiver()":
