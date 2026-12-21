@@ -1,0 +1,550 @@
+{
+ "generated_at_block": 532208625,
+ "cases": [
+  {
+   "case": "oracle.adminSetPrice",
+   "severity": "page",
+   "alert": "oracle_admin_call",
+   "ok": true,
+   "sim": [
+    "fb514c3d-3fb0-4ed1-815d-29159bcc7e97"
+   ],
+   "block": 532208625,
+   "calls": [
+    {
+     "from": "0x3CB68a6762041aA05E762814A8791CA9d98E79A0",
+     "to": "0x9F9C71aDf39Fa22d588011e8f664A6Cefb7Cd3A2",
+     "data": "0x870cb18a000000000000000000000000aba5e0c80e9f58e391214689fb342049c0d318920000000000000000000000000000000000000000000000093ed26fa68eeec000"
+    }
+   ],
+   "error": null,
+   "logs": [
+    {
+     "address": "0x9f9c71adf39fa22d588011e8f664a6cefb7cd3a2",
+     "topics": [
+      "0x30757dc1fca2eb30c9d5496406ce46c0fdb1c24ff65aab732df54e177dbb485a",
+      "0x000000000000000000000000aba5e0c80e9f58e391214689fb342049c0d31892"
+     ],
+     "data": "0x0000000000000000000000000000000000000000000000093ed26fa68eeec000",
+     "name": ""
+    }
+   ]
+  },
+  {
+   "case": "oracle.setAssetThresholds",
+   "severity": "page",
+   "alert": "oracle_admin_call",
+   "ok": true,
+   "sim": [
+    "91c56aff-2de7-4cfe-8246-c7ff00cd66b3"
+   ],
+   "block": 532208626,
+   "calls": [
+    {
+     "from": "0x3CB68a6762041aA05E762814A8791CA9d98E79A0",
+     "to": "0x9F9C71aDf39Fa22d588011e8f664A6Cefb7Cd3A2",
+     "data": "0x6cc4958c000000000000000000000000aba5e0c80e9f58e391214689fb342049c0d3189200000000000000000000000000000000000000000000000000000000000013880000000000000000000000000000000000000000000000000000000000001770"
+    }
+   ],
+   "error": null,
+   "logs": [
+    {
+     "address": "0x9f9c71adf39fa22d588011e8f664a6cefb7cd3a2",
+     "topics": [
+      "0x5b89f63daa6fe9a2698e0d301b85a5b129e67611ad591b0bf5f9ba06691d2682",
+      "0x000000000000000000000000aba5e0c80e9f58e391214689fb342049c0d31892"
+     ],
+     "data": "0x00000000000000000000000000000000000000000000000000000000000013880000000000000000000000000000000000000000000000000000000000001770",
+     "name": ""
+    }
+   ]
+  },
+  {
+   "case": "oracle.setMaxPriceAge",
+   "severity": "page",
+   "alert": "oracle_admin_call",
+   "ok": true,
+   "sim": [
+    "b5546c69-31e2-4a22-9fe9-fe7b904af864"
+   ],
+   "block": 532208628,
+   "calls": [
+    {
+     "from": "0x3CB68a6762041aA05E762814A8791CA9d98E79A0",
+     "to": "0x9F9C71aDf39Fa22d588011e8f664A6Cefb7Cd3A2",
+     "data": "0x56447ce80000000000000000000000000000000000000000000000000000000000093a80"
+    }
+   ],
+   "error": null,
+   "logs": [
+    {
+     "address": "0x9f9c71adf39fa22d588011e8f664a6cefb7cd3a2",
+     "topics": [
+      "0x23d7699acdcc135096fefb30738c302da5792f78f39d038c1e7d74fd9c646cb2"
+     ],
+     "data": "0x00000000000000000000000000000000000000000000000000000000000151800000000000000000000000000000000000000000000000000000000000093a80",
+     "name": ""
+    }
+   ]
+  },
+  {
+   "case": "oracle.setKeeper",
+   "severity": "page",
+   "alert": "oracle_admin_call",
+   "ok": true,
+   "sim": [
+    "ce074bfb-e3da-4f3b-b5de-59c465603473"
+   ],
+   "block": 532208629,
+   "calls": [
+    {
+     "from": "0x3CB68a6762041aA05E762814A8791CA9d98E79A0",
+     "to": "0x9F9C71aDf39Fa22d588011e8f664A6Cefb7Cd3A2",
+     "data": "0x748747e6000000000000000000000000000000000000000000000000000000000000dead"
+    }
+   ],
+   "error": null,
+   "logs": [
+    {
+     "address": "0x9f9c71adf39fa22d588011e8f664a6cefb7cd3a2",
+     "topics": [
+      "0x53d3703fe259def57584466f32d1b94c30278008c683c21b04501c4966f13a69",
+      "0x000000000000000000000000f9e5ad9959547864bd490b849d5c312c243f3064",
+      "0x000000000000000000000000000000000000000000000000000000000000dead"
+     ],
+     "data": "0x",
+     "name": ""
+    }
+   ]
+  },
+  {
+   "case": "oracle.transferAdmin",
+   "severity": "page",
+   "alert": "oracle_admin_call",
+   "ok": true,
+   "sim": [
+    "b3029c02-894a-417c-b7e3-739da80428fc"
+   ],
+   "block": 532208630,
+   "calls": [
+    {
+     "from": "0x3CB68a6762041aA05E762814A8791CA9d98E79A0",
+     "to": "0x9F9C71aDf39Fa22d588011e8f664A6Cefb7Cd3A2",
+     "data": "0x75829def000000000000000000000000000000000000000000000000000000000000dead"
+    }
+   ],
+   "error": null,
+   "logs": [
+    {
+     "address": "0x9f9c71adf39fa22d588011e8f664a6cefb7cd3a2",
+     "topics": [
+      "0xe5cd1c804f1c9cc6d7009e4c0fb532f0e2d8863524c3323a6b3790c3f80bf25c",
+      "0x0000000000000000000000003cb68a6762041aa05e762814a8791ca9d98e79a0",
+      "0x000000000000000000000000000000000000000000000000000000000000dead"
+     ],
+     "data": "0x",
+     "name": ""
+    }
+   ]
+  },
+  {
+   "case": "oracle.pauseAssets by keeper",
+   "severity": "page",
+   "alert": "keeper_pause",
+   "ok": true,
+   "sim": [
+    "7b65c6c7-6455-4fe8-b473-5855f0eda7e9"
+   ],
+   "block": 532208632,
+   "calls": [
+    {
+     "from": "0xf9E5aD9959547864bD490b849D5c312C243F3064",
+     "to": "0x9F9C71aDf39Fa22d588011e8f664A6Cefb7Cd3A2",
+     "data": "0x9182dc5700000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000001000000000000000000000000aba5e0c80e9f58e391214689fb342049c0d31892"
+    }
+   ],
+   "error": null,
+   "logs": [
+    {
+     "address": "0x9f9c71adf39fa22d588011e8f664a6cefb7cd3a2",
+     "topics": [
+      "0x26e4b25da0c1b41ac54f864e3251b2c51f295a05f9430007e1b76290f7727b5f",
+      "0x000000000000000000000000aba5e0c80e9f58e391214689fb342049c0d31892"
+     ],
+     "data": "0x",
+     "name": ""
+    }
+   ]
+  },
+  {
+   "case": "router.govSetConfig",
+   "severity": "page",
+   "alert": "router_config_change",
+   "ok": true,
+   "sim": [
+    "f6a6a7e9-3bfb-49eb-89c4-bd554eae268b"
+   ],
+   "block": 532208633,
+   "calls": [
+    {
+     "from": "0x3CB68a6762041aA05E762814A8791CA9d98E79A0",
+     "to": "0xEb06159cd9bf2A867a2E5a121a2728a50E012617",
+     "data": "0x06c570c1000000000000000000000000aba5e0c80e9f58e391214689fb342049c0d318920000000000000000000000000000000000000000000000000000000000000348000000000000000000000000000000000000000000000000000000000000dead"
+    }
+   ],
+   "error": null,
+   "logs": [
+    {
+     "address": "0xeb06159cd9bf2a867a2e5a121a2728a50e012617",
+     "topics": [
+      "0x4ac83f39568b63f952374c82351889b07aff4f7e261232a20ba5a2a6d82b9ce0",
+      "0x0000000000000000000000000000000000000000000000000000000000000348",
+      "0x000000000000000000000000aba5e0c80e9f58e391214689fb342049c0d31892",
+      "0x000000000000000000000000000000000000000000000000000000000000dead"
+     ],
+     "data": "0x",
+     "name": ""
+    }
+   ]
+  },
+  {
+   "case": "hub.setHookConfig (hook removed)",
+   "severity": "page",
+   "alert": "hook_change",
+   "ok": true,
+   "sim": [
+    "89f38a1a-80cd-40fe-b615-748a917f3694"
+   ],
+   "block": 532208635,
+   "calls": [
+    {
+     "from": "0x3CB68a6762041aA05E762814A8791CA9d98E79A0",
+     "to": "0x1296b5d145CC0F54C23896F37570D477e22EF9Ec",
+     "data": "0xd1a3a30800000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+    }
+   ],
+   "error": null,
+   "logs": [
+    {
+     "address": "0x1296b5d145cc0f54c23896f37570d477e22ef9ec",
+     "topics": [
+      "0xabadffb695acdb6863cd1324a91e5c359712b9110a55f9103774e2fb67dedb6a",
+      "0x0000000000000000000000000000000000000000000000000000000000000000"
+     ],
+     "data": "0x0000000000000000000000000000000000000000000000000000000000000000",
+     "name": "GovSetHookConfig"
+    }
+   ]
+  },
+  {
+   "case": "hub.setCaps",
+   "severity": "alert",
+   "alert": "cap_change",
+   "ok": true,
+   "sim": [
+    "8d00aa21-8154-482e-81da-57763f4c3f58"
+   ],
+   "block": 532208640,
+   "calls": [
+    {
+     "from": "0x3CB68a6762041aA05E762814A8791CA9d98E79A0",
+     "to": "0x1296b5d145CC0F54C23896F37570D477e22EF9Ec",
+     "data": "0xd87f780f00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+    }
+   ],
+   "error": null,
+   "logs": [
+    {
+     "address": "0x1296b5d145cc0f54c23896f37570d477e22ef9ec",
+     "topics": [
+      "0xadbdcd178dfddc478805a3703b6cf3b72ca5e78ecebacffe1aad03188cc1cbf4"
+     ],
+     "data": "0x00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+     "name": "GovSetCaps"
+    }
+   ]
+  },
+  {
+   "case": "reality.delist (listed name)",
+   "severity": "page",
+   "alert": "reality_delisted",
+   "ok": true,
+   "sim": [
+    "5ab9921c-c306-485b-895b-50d21591df42"
+   ],
+   "block": 532208646,
+   "calls": [
+    {
+     "from": "0xE6568007dB6E9188798AE0b65e5532F14a1ABcBB",
+     "to": "0xaba5e0c80e9f58e391214689fb342049c0d31892",
+     "data": "0xc23a601c"
+    }
+   ],
+   "error": null,
+   "logs": [
+    {
+     "address": "0xaba5e0c80e9f58e391214689fb342049c0d31892",
+     "topics": [
+      "0x6023d0e329f777e73a0993e4465e95af019b772f6b22c14a016c0ef822bbf6a8"
+     ],
+     "data": "0x",
+     "name": "Delisted"
+    }
+   ]
+  },
+  {
+   "case": "reality.delist then relist",
+   "severity": "alert",
+   "alert": "reality_relisted",
+   "ok": true,
+   "sim": [
+    "2827fe31-e786-4adc-a3a4-60a7ab08ceaa",
+    "057fe636-3177-4e60-af65-40e68f120226"
+   ],
+   "block": 532208651,
+   "calls": [
+    {
+     "from": "0xE6568007dB6E9188798AE0b65e5532F14a1ABcBB",
+     "to": "0xaba5e0c80e9f58e391214689fb342049c0d31892",
+     "data": "0xc23a601c"
+    },
+    {
+     "from": "0xE6568007dB6E9188798AE0b65e5532F14a1ABcBB",
+     "to": "0xaba5e0c80e9f58e391214689fb342049c0d31892",
+     "data": "0x6cb3dc90"
+    }
+   ],
+   "error": null,
+   "logs": [
+    {
+     "address": "0xaba5e0c80e9f58e391214689fb342049c0d31892",
+     "topics": [
+      "0xe2dbbdd619b6b0136b32a045ceb8d5315e24c323f6f4a0edc3b5e262d97ffc15"
+     ],
+     "data": "0x",
+     "name": "Relisted"
+    }
+   ]
+  },
+  {
+   "case": "reality.freezeAccount (Poppie escrow)",
+   "severity": "page",
+   "alert": "reality_escrow_frozen",
+   "ok": true,
+   "sim": [
+    "559073d9-85b7-4040-9a26-1da2ffb67457"
+   ],
+   "block": 532208655,
+   "calls": [
+    {
+     "from": "0xE6568007dB6E9188798AE0b65e5532F14a1ABcBB",
+     "to": "0xaba5e0c80e9f58e391214689fb342049c0d31892",
+     "data": "0x536d2277000000000000000000000000000000000000000000000000000000000000002000000000000000000000000000000000000000000000000000000000000000010000000000000000000000006d6eca68b2faaa5e94138743fa6a64c8baf38744"
+    }
+   ],
+   "error": null,
+   "logs": [
+    {
+     "address": "0xaba5e0c80e9f58e391214689fb342049c0d31892",
+     "topics": [
+      "0x4f2a367e694e71282f29ab5eaa04c4c0be45ac5bf2ca74fb67068b98bdc2887d",
+      "0x0000000000000000000000006d6eca68b2faaa5e94138743fa6a64c8baf38744"
+     ],
+     "data": "0x",
+     "name": "AccountFrozen"
+    }
+   ]
+  },
+  {
+   "case": "reality.pause (operator)",
+   "severity": "page",
+   "alert": "reality_paused",
+   "ok": true,
+   "sim": [
+    "8766d744-f7b9-4df0-9fd9-a48abb672b7a"
+   ],
+   "block": 532208661,
+   "calls": [
+    {
+     "from": "0x6C5b3FdAB92BD311206e873806cB30E21cd11f00",
+     "to": "0xaba5e0c80e9f58e391214689fb342049c0d31892",
+     "data": "0x8456cb59"
+    }
+   ],
+   "error": null,
+   "logs": [
+    {
+     "address": "0xaba5e0c80e9f58e391214689fb342049c0d31892",
+     "topics": [
+      "0x62e78cea01bee320cd4e420270b5ea74000d11b0c9f74754ebdbfc544b05a258"
+     ],
+     "data": "0x0000000000000000000000006c5b3fdab92bd311206e873806cb30e21cd11f00",
+     "name": "Paused"
+    }
+   ]
+  },
+  {
+   "case": "reality.setActionOracle (registry replaced)",
+   "severity": "page",
+   "alert": "reality_control_changed",
+   "ok": true,
+   "sim": [
+    "bfd45f29-4211-4807-9b04-6c65b0729e04"
+   ],
+   "block": 532208665,
+   "calls": [
+    {
+     "from": "0xE6568007dB6E9188798AE0b65e5532F14a1ABcBB",
+     "to": "0xaba5e0c80e9f58e391214689fb342049c0d31892",
+     "data": "0x79c36a7f000000000000000000000000000000000000000000000000000000000000dead"
+    }
+   ],
+   "error": null,
+   "logs": [
+    {
+     "address": "0xaba5e0c80e9f58e391214689fb342049c0d31892",
+     "topics": [
+      "0xb363a1a680b3bcf3be45111bae8b7d00ea20dc42bf3fa9e7221b83e0e89e16a6",
+      "0x000000000000000000000000d01f8aa971a3f4d13d52299bdd30225b1d7f40f1",
+      "0x000000000000000000000000000000000000000000000000000000000000dead"
+     ],
+     "data": "0x",
+     "name": "CorporateActionOracleSet"
+    }
+   ]
+  },
+  {
+   "case": "reality.beacon upgradeTo",
+   "severity": "page",
+   "alert": "reality_control_changed",
+   "ok": true,
+   "sim": [
+    "f670d6df-ddac-4d32-ad79-d9d5ad59a2e7"
+   ],
+   "block": 532208670,
+   "calls": [
+    {
+     "from": "0x7fD7A3Af05065fceEBbDa0B021206943423e4fdc",
+     "to": "0x9a570740FaF9C77255e389a7BcCB7D460A5f4948",
+     "data": "0x3659cfe6000000000000000000000000752c8073033046898af127b3c78210e0d6e6c764"
+    }
+   ],
+   "error": null,
+   "logs": [
+    {
+     "address": "0x9a570740faf9c77255e389a7bccb7d460a5f4948",
+     "topics": [
+      "0xbc7cd75a20ee27fd9adebab32041f755214dbc6bffa90cc0225b39da2e5c2d3b",
+      "0x000000000000000000000000752c8073033046898af127b3c78210e0d6e6c764"
+     ],
+     "data": "0x",
+     "name": ""
+    }
+   ]
+  },
+  {
+   "case": "reality.registry setExpirationDuration (creator EOA)",
+   "severity": "page",
+   "alert": "reality_control_changed",
+   "ok": true,
+   "sim": [
+    "56131a42-4d0c-4886-93ff-c441df5ffb6b"
+   ],
+   "block": 532208671,
+   "calls": [
+    {
+     "from": "0xdf8f9E822C2A70A175344c6E916202f9dDDaC62B",
+     "to": "0xd01f8AA971A3f4d13d52299bDD30225B1D7F40F1",
+     "data": "0x938986590000000000000000000000000000000000000000000000000000000000093a8000000000000000000000000000000000000000000000000000000000009e3400"
+    }
+   ],
+   "error": null,
+   "logs": [
+    {
+     "address": "0xd01f8aa971a3f4d13d52299bdd30225b1d7f40f1",
+     "topics": [
+      "0x0a4412876b8dc706bffee949706fae9dc41d9dedd16615b77894b94ede68fa93"
+     ],
+     "data": "0x0000000000000000000000000000000000000000000000000000000000093a8000000000000000000000000000000000000000000000000000000000009e3400",
+     "name": ""
+    }
+   ]
+  },
+  {
+   "case": "reality.duplicate rebase executed (rBITI 0x928e)",
+   "severity": "page",
+   "alert": "unexplained_multiplier_change",
+   "ok": true,
+   "sim": [
+    "a96c79bc-1aec-4c9a-9b69-bcf7d18e7a0f"
+   ],
+   "block": 532208673,
+   "calls": [
+    {
+     "from": "0xE6568007dB6E9188798AE0b65e5532F14a1ABcBB",
+     "to": "0xbfd9398fb53e56c73fc61f5c72dc52db040bf5de",
+     "data": "0xe5839443928eae73243dce2952fd9165c83809ab5b9a38718962df896348f5ba8aea893c0000000000000000000000000000000000000000000000000000000000004e200000000000000000000000000000000000000000000000000000000000002710"
+    }
+   ],
+   "error": null,
+   "logs": [
+    {
+     "address": "0xd01f8aa971a3f4d13d52299bdd30225b1d7f40f1",
+     "topics": [
+      "0x591982a42277a644d20517748e4d15b93fc9dae32684391ac214efe113ebf56b",
+      "0x928eae73243dce2952fd9165c83809ab5b9a38718962df896348f5ba8aea893c",
+      "0x000000000000000000000000bfd9398fb53e56c73fc61f5c72dc52db040bf5de"
+     ],
+     "data": "0xa9927fcb77d8de1c8498443398fe9480ab5256508a3c2f9d4717468da8f5d0d8000000000000000000000000000000000000000000000000000000006afe9e704047016b15ecdae9d8f2e50f5cdde4e0ff094bbeda5948e9282d6a620cc278ee00000000000000000000000000000000000000000000000000000000000000e00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000001200000000000000000000000000000000000000000000000000000000000000006526562617365000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000400000000000000000000000000000000000000000000000000000000000004e200000000000000000000000000000000000000000000000000000000000002710",
+     "name": "ActionExecuted"
+    },
+    {
+     "address": "0xbfd9398fb53e56c73fc61f5c72dc52db040bf5de",
+     "topics": [
+      "0x2205df4534432b2f60654a3fdb48737ffdaf3e9edb1a498bd985bc026b15b055"
+     ],
+     "data": "0x00000000000000000000000000000000000000000000000006f05b59d3b2000000000000000000000000000000000000000000000000000003782dace9d90000000000000000000000000000000000000000000000000000000000006b1b4cb8",
+     "name": "UIMultiplierUpdated"
+    }
+   ]
+  },
+  {
+   "case": "reality.rebase before effective time (rCYPH)",
+   "severity": "alert",
+   "alert": "registry_action_executed_early",
+   "ok": true,
+   "sim": [
+    "3fd271dc-c512-47c4-ac8f-bf9ee57fc13e"
+   ],
+   "block": 532208678,
+   "calls": [
+    {
+     "from": "0xE6568007dB6E9188798AE0b65e5532F14a1ABcBB",
+     "to": "0x1589859861c5cffc21e55b53b66b396bd038f7b6",
+     "data": "0xe58394439d2da676b2b011714001ba543e4099480be4a7ae296915268aff8b60278c773200000000000000000000000000000000000000000000000000000000000186a00000000000000000000000000000000000000000000000000000000000002710"
+    }
+   ],
+   "error": null,
+   "logs": [
+    {
+     "address": "0xd01f8aa971a3f4d13d52299bdd30225b1d7f40f1",
+     "topics": [
+      "0x591982a42277a644d20517748e4d15b93fc9dae32684391ac214efe113ebf56b",
+      "0x9d2da676b2b011714001ba543e4099480be4a7ae296915268aff8b60278c7732",
+      "0x0000000000000000000000001589859861c5cffc21e55b53b66b396bd038f7b6"
+     ],
+     "data": "0x71fa868bdcc95e2ee88cb9b189b6bbf480570c35ee5d0144c8bdedf413cdb212000000000000000000000000000000000000000000000000000000006b1b9f704047016b15ecdae9d8f2e50f5cdde4e0ff094bbeda5948e9282d6a620cc278ee00000000000000000000000000000000000000000000000000000000000000e000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000002000000000000000000000000000000000000000000000000000000000000012000000000000000000000000000000000000000000000000000000000000000065265626173650000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000004000000000000000000000000000000000000000000000000000000000000186a00000000000000000000000000000000000000000000000000000000000002710",
+     "name": "ActionExecuted"
+    },
+    {
+     "address": "0x1589859861c5cffc21e55b53b66b396bd038f7b6",
+     "topics": [
+      "0x2205df4534432b2f60654a3fdb48737ffdaf3e9edb1a498bd985bc026b15b055"
+     ],
+     "data": "0x0000000000000000000000000000000000000000000000000de0b6b3a7640000000000000000000000000000000000000000000000000000016345785d8a0000000000000000000000000000000000000000000000000000000000006b1b4cba",
+     "name": "UIMultiplierUpdated"
+    }
+   ]
+  }
+ ]
+}

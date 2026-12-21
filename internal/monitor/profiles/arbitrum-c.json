@@ -1,0 +1,10 @@
+{
+  "_comment": "Monitor configuration for instance C: what the manifest (arbitrum-c.manifest.json, a copy of poppieOracle deployments/arbitrum-c.json at deployBlock 529909654) does not hold (Monitor.md 2.4). C has no governor, Safes, freeze keys or standby keeper: the dev EOA holds those roles. config_flags 0: C's hub does not set CFG_DONT_SOCIALIZE_DEBT (read 2026-12-21); production sets 1.",
+  "name": "arbitrum-c",
+  "governor": null,
+  "safes": [],
+  "freeze_keys": [],
+  "standby_keeper": null,
+  "rfq_payout": "0x0c4d7e3b3e85a27fb8d0397ff3be3041f706431e",
+  "config_flags": 0
+}
