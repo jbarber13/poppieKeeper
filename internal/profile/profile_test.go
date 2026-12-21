@@ -44,9 +44,7 @@ func TestEmbeddedArbitrumC(t *testing.T) {
 	require.False(t, ok, "retired")
 	require.Equal(t, StockGate{Sessions: map[string]StockSession{"regular": {Tolerance: 0.01, MaxQuoteAge: Duration{5 * time.Minute}}}},
 		p.StockGate, "gate on, regular only: the IEX feed trades 08:00-17:00 ET and covers no whole other session (K-19)")
-	require.Equal(t, StateStore{}, p.State, "the file store (POPPIE_STATE_DIR)")
-	p.State = StateStore{Store: StoreGCS, Bucket: "poppie-keeper-state", Prefix: "keeper/arbitrum-c"}
-	require.NoError(t, p.Validate())
+	require.Equal(t, StateStore{Store: StoreGCS, Bucket: "poppie-keeper-state", Prefix: "arbitrum-c"}, p.State)
 }
 
 // gated is a stock gate with regular and extended sessions.
@@ -172,7 +170,7 @@ func TestValidationRules(t *testing.T) {
 		{"follower range", func(p *Profile) { p.Follower.MaxRangeBlocks = 0 }, "follower.max_range_blocks"},
 		{"reorg depth", func(p *Profile) { p.Follower.ReorgDepth = p.Follower.PinDepth }, "follower.reorg_depth must exceed follower.pin_depth"},
 		{"state store", func(p *Profile) { p.State.Store = "s3" }, `state.store "s3"`},
-		{"state bucket on file", func(p *Profile) { p.State.Bucket = "poppie-keeper-state" }, "state.bucket and state.prefix need"},
+		{"state bucket on file", func(p *Profile) { p.State.Store = ""; p.State.Bucket = "poppie-keeper-state" }, "state.bucket and state.prefix need"},
 		{"state gcs bucket", func(p *Profile) { p.State = StateStore{Store: StoreGCS} }, `state.bucket "": want a GCS bucket name`},
 		{"state gcs prefix", func(p *Profile) {
 			p.State = StateStore{Store: StoreGCS, Bucket: "poppie-keeper-state", Prefix: "/prod"}

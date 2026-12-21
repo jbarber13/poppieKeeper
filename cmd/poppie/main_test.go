@@ -16,6 +16,19 @@ import (
 	"github.com/oku-trade/poppie/internal/state"
 )
 
+// fileStore runs the commands against the embedded profile on the file store (the live one is on GCS).
+func fileStore(t *testing.T) {
+	t.Helper()
+	loadProfile = func(name string) (*profile.Profile, error) {
+		p, err := profile.Load(name)
+		if p != nil {
+			p.State = profile.StateStore{}
+		}
+		return p, err
+	}
+	t.Cleanup(func() { loadProfile = profile.Load })
+}
+
 func poppie(t *testing.T, args ...string) (string, error) {
 	t.Helper()
 	var out bytes.Buffer
@@ -27,6 +40,7 @@ func TestStateCommands(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("POPPIE_PROFILE", "arbitrum-c")
 	t.Setenv("POPPIE_STATE_DIR", dir)
+	fileStore(t)
 
 	_, err := poppie(t, "state", "show")
 	require.ErrorIs(t, err, state.ErrMissing)

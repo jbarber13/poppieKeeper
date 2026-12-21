@@ -24,6 +24,9 @@ import (
 // version is set at build time: -ldflags "-X main.version=...".
 var version = "dev"
 
+// loadProfile is replaced in tests.
+var loadProfile = profile.Load
+
 const usage = `usage:
   poppie run
   poppie state show | init --ack-bootstrap | hold | release | halt | unhalt | clear-trip
@@ -72,7 +75,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	p, err := profile.Load(cfg.Profile)
+	p, err := loadProfile(cfg.Profile)
 	if err != nil {
 		return err
 	}

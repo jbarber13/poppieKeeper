@@ -1083,5 +1083,10 @@
         "alt": "0x0008952e6784f1c5f0d02c64b6c42f02dbd065ac684d7fd38eb4f7b3dc736a91"
       }
     }
-  ]
+  ],
+  "state": {
+    "store": "gcs",
+    "bucket": "poppie-keeper-state",
+    "prefix": "arbitrum-c"
+  }
 }
