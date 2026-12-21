@@ -15,7 +15,7 @@ internal/decide/      pure decisions: code table, session select, stock gate, gu
 internal/issuer/      Issuer interface and registry
 internal/reality/     Reality rToken issuer: registry events, book, multiplier gate, reader
 internal/datastreams/ Data Streams fetch, decode, feed binding, DON signature verification
-internal/quotes/      second sources (Alpha Vantage, Polygon); none in the test tier
+internal/quotes/      D11 second source: Alpaca market data, free IEX feed (latest trade per name)
 internal/chain/       RPC client (block-hash pinned reads), log follower, oracle ABI, sender, signers, DON configs
 internal/alert/       severity routing, dedupe, log and Discord sinks
 internal/keeper/      the service: main loop, push cycle, D21, /status, /healthz
@@ -34,7 +34,9 @@ make test-fork                 # fork scenarios: anvil, forge, ARB_RPC_URL or AL
 ```
 
 `make test-fork` is the reproducible local end-to-end run: it forks Arbitrum, deploys an oracle, and drives the
-real service (follower, push cycles, D21, operator log, HTTP) against fake Data Streams and second sources.
+real service (follower, push cycles, D21, operator log, HTTP) against fake Data Streams and a fake Alpaca.
+`make smoke-alpaca` (not in CI) fetches every profile ticker from the real Alpaca IEX feed with the `.env`
+credentials and fails if any ticker is missing; it logs names whose last trade is older than 15 min.
 
 To run the binary against an anvil fork of the live instance, fork Arbitrum (`anvil --fork-url $ARB_RPC_URL`),
 point `POPPIE_RPC_URL` at it and use the instance's keeper key (the keeper refuses to start unless the signer is the
@@ -61,6 +63,7 @@ Only endpoints and secrets; everything else is in the profile. Secrets are unset
 | `GOOGLE_APPLICATION_CREDENTIALS` | service-account key for the GCS state store |
 | `KEEPER_PRIVATE_KEY` or `POPPIE_KMS_KEY_NAME` | signer: local key (deployed) or a GCP KMS key version |
 | `STREAMS_USER_ID`, `STREAMS_SECRET` | Chainlink Data Streams credentials |
+| `ALPACA_KEY`, `ALPACA_SECRET` | Alpaca market data credentials (the D11 second source; both or neither) |
 | `POPPIE_DISCORD_WEBHOOK` | pager for page-class alerts (optional in the test tier) |
 | `POPPIE_LISTEN` | HTTP address for `/status` and `/healthz`, default `:8080` |
 | `POPPIE_LOG_LEVEL` | `DEBUG`, `INFO` (default), `WARN`, `ERROR` |
@@ -119,12 +122,23 @@ are not acted on.
 of these is missing; `poppie config validate --tier production` prints the list:
 
 - a KMS signer (not a local key);
-- at least one second price source (D11; the test tier runs with the stock gate off);
+- the stock gate on with a second price source (D11: Alpaca credentials);
 - two or more RPCs with a quorum (not implemented);
 - a shared state store (`state.store` `gcs`, K-51);
 - a Discord webhook;
 - Data Streams DON signature verification (K-14; on unless the profile sets `data_streams.unverified_reports`,
   which only the test tier may).
+
+The stock gate (D11) compares each name's Data Streams mid, before the multiplier, with Alpaca's latest IEX trade
+(`GET data.alpaca.markets/v2/stocks/snapshots?feed=iex`, all names in one request, credentials in headers). A name
+passes only if the trade is within the session's `max_quote_age` and agrees within its `tolerance`; an older or
+missing trade is no data and the name fails closed (`no_fresh_second_source`, pages on the second run), a
+disagreement pages at once (`second_source_disagrees`), and a failed request skips every name and pages
+(`second_sources_unavailable`). Sessions without a `stock_gate.sessions` entry are not priced
+(`no_second_source_for_session`): `arbitrum-c` prices the regular session only, because IEX trades only 08:00-17:00
+ET and so covers neither extended session nor overnight. With the gate on and no Alpaca credentials every cycle
+fails with `no_second_sources` (page) and the third trips the halt latch; the keeper never falls back to the gate
+off. `"stock_gate": "off"` (test tier only) prices every session on Data Streams alone and is listed at startup.
 
 Data Streams reports are verified off-chain (K-14, POP-123): each signature is recovered over
 keccak256(keccak256(reportBlob) || reportContext) and a report needs exactly f+1 signatures by distinct signers of

@@ -25,38 +25,54 @@ func scale(m *uint256.Int, num, den uint64) *uint256.Int {
 	return v.Div(v, uint256.NewInt(den))
 }
 
-func TestSecondSources(t *testing.T) {
+// TestSecondSource drives the D11 gate (K-16..K-19) with the Alpaca source.
+func TestSecondSource(t *testing.T) {
 	h := newHarness(t, pickReality("rAAPL", "rSPY"))
-	h.run()
 
-	// One source disagrees by 5%: blocked and paged.
-	h.refreshFeeds(fakes.StatusRegular)
-	h.poly.Set("AAPL", h.prices["AAPL"]*1.05, h.now())
+	// Agreeing prices push (the first cycle also pages multiplier_bootstrapped).
 	res := h.run()
+	require.ElementsMatch(t, []string{"rAAPL", "rSPY"}, res.Pushed)
+
+	// A trade older than the regular max_quote_age (5 min) is no data, even
+	// 5% off: neither a mismatch nor a pass. The name fails closed (warn)
+	// and pages on the second consecutive run; rSPY still pushes.
+	for i := range 2 {
+		h.refreshFeeds(fakes.StatusRegular)
+		h.alpaca.Set("AAPL", h.prices["AAPL"]*1.05, h.now().Add(-6*time.Minute))
+		res = h.run()
+		require.Equal(t, decide.CodeNoFreshSecondSource, skipCode(res, "rAAPL"))
+		require.Contains(t, res.Pushed, "rSPY")
+		require.NotContains(t, h.logs.pages(), decide.CodeSecondSourceDisagree)
+		if i == 0 {
+			require.Empty(t, h.logs.pages())
+		} else {
+			require.Equal(t, []string{decide.StreakPrefix + decide.CodeNoFreshSecondSource}, h.logs.pages())
+		}
+	}
+
+	// A fresh trade 5% off blocks that name and pages now.
+	h.refreshFeeds(fakes.StatusRegular)
+	h.alpaca.Set("AAPL", h.prices["AAPL"]*1.05, h.now())
+	res = h.run()
 	require.Equal(t, decide.CodeSecondSourceDisagree, skipCode(res, "rAAPL"))
+	require.Contains(t, res.Pushed, "rSPY")
 	require.Contains(t, h.logs.pages(), decide.CodeSecondSourceDisagree)
 
-	// One source stale, other agrees: pushed.
+	// Vendor outage: every name fails closed, second_sources_unavailable
+	// pages, and the run is not a failure (latch streak 0).
 	h.refreshFeeds(fakes.StatusRegular)
-	h.poly.Set("AAPL", h.prices["AAPL"], h.now().Add(-time.Hour))
-	res = h.run()
-	require.Contains(t, res.Pushed, "rAAPL")
-
-	// Both sources down: fail closed; every-source-down pages; run OK.
-	h.refreshFeeds(fakes.StatusRegular)
-	h.av.Fail(500)
-	h.poly.Fail(500)
+	h.alpaca.Fail(500)
 	res = h.run()
 	require.Empty(t, res.Pushed)
 	require.Equal(t, decide.CodeNoFreshSecondSource, skipCode(res, "rAAPL"))
+	require.Equal(t, decide.CodeNoFreshSecondSource, skipCode(res, "rSPY"))
 	require.Contains(t, h.logs.pages(), decide.CodeSourcesDown)
-	require.False(t, h.k.State().Halt.Tripped)
+	require.Zero(t, h.k.State().Halt.FailureStreak)
 
 	// Overnight: no configured second source covers it, so the session is
 	// not priced. A planned skip: the name goes stale quietly, and repeated
-	// runs never page (even though the fakes happen to quote overnight).
-	h.av.Fail(0)
-	h.poly.Fail(0)
+	// runs never page (even though the fake happens to quote overnight).
+	h.alpaca.Fail(0)
 	for i := range 3 {
 		h.refreshFeeds(fakes.StatusOvernight)
 		res = h.run()
@@ -64,6 +80,26 @@ func TestSecondSources(t *testing.T) {
 		require.Equal(t, decide.CodeNoSecondSourceConfig, skipCode(res, "rAAPL"))
 		require.Empty(t, h.logs.pages(), "overnight run %d", i+1)
 	}
+
+	// Recovered: pushes again.
+	h.refreshFeeds(fakes.StatusRegular)
+	res = h.run()
+	require.ElementsMatch(t, []string{"rAAPL", "rSPY"}, res.Pushed)
+}
+
+// TestNoSecondSourceFailsClosed (K-15, K-18): the gate on without Alpaca
+// credentials never falls back to off. Every cycle prices nothing and fails
+// with no_second_sources (page); the third trips the halt latch.
+func TestNoSecondSourceFailsClosed(t *testing.T) {
+	h := newHarnessWith(t, pickReality("rAAPL"), harnessOpts{noSource: true})
+	for i := range 3 {
+		h.refreshFeeds(fakes.StatusRegular)
+		res := h.run()
+		require.Empty(t, res.Pushed)
+		require.Contains(t, h.logs.pages(), decide.CodeNoSecondSources, "run %d", i+1)
+		require.Equal(t, i+1, h.k.State().Halt.FailureStreak)
+	}
+	require.True(t, h.k.State().Halt.Tripped)
 }
 
 func TestSequencerGate(t *testing.T) {

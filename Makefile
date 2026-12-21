@@ -1,7 +1,7 @@
 GO ?= go
 VERSION ?= $(shell git describe --always --dirty 2>/dev/null || echo dev)
 
-.PHONY: build check test test-fork
+.PHONY: build check test test-fork smoke-alpaca
 
 build:
 	CGO_ENABLED=0 $(GO) build -trimpath -ldflags "-X main.version=$(VERSION)" -o bin/poppie ./cmd/poppie
@@ -23,3 +23,9 @@ test-fork:
 	@set -a; [ -f .env ] && . ./.env; set +a; \
 	ARB_RPC_URL="$${ARB_RPC_URL:-https://arb-mainnet.g.alchemy.com/v2/$$(printf %s "$$ALCHEMY_API_KEY" | tr -d '\r')}" \
 	$(GO) test -count=1 -timeout 40m -v ./test/arbfork/
+
+# Live Alpaca IEX snapshots for every profile ticker (not in CI): ALPACA_KEY, ALPACA_SECRET in .env.
+smoke-alpaca:
+	@set -a; [ -f .env ] && . ./.env; set +a; \
+	ALPACA_KEY="$$(printf %s "$$ALPACA_KEY" | tr -d '\r')" ALPACA_SECRET="$$(printf %s "$$ALPACA_SECRET" | tr -d '\r')" \
+	$(GO) test -count=1 -v -run TestAlpacaLive ./internal/quotes/

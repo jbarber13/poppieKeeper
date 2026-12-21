@@ -50,7 +50,7 @@ type Deps struct {
 	Signer  chain.Signer
 	Store   state.Backend
 	Streams *datastreams.Client
-	Quotes  []quotes.Source // second sources; none in the test tier
+	Quotes  []quotes.Source // D11 second sources; none with the stock gate off
 	Issuers *issuer.Registry
 	Alerts  *alert.Router
 	Log     *slog.Logger

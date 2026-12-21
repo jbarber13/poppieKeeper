@@ -10,6 +10,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/oku-trade/poppie/internal/config"
+	"github.com/oku-trade/poppie/internal/keeper"
+	"github.com/oku-trade/poppie/internal/profile"
 	"github.com/oku-trade/poppie/internal/state"
 )
 
@@ -73,4 +76,29 @@ func TestVersionAndUsage(t *testing.T) {
 	require.Equal(t, "dev\n", out)
 	_, err = poppie(t)
 	require.ErrorAs(t, err, &usageError{})
+}
+
+// The second-source gap goes only when the gate is on with Alpaca credentials.
+func TestConfigValidateSecondSource(t *testing.T) {
+	t.Setenv("POPPIE_PROFILE", "arbitrum-c")
+	t.Setenv("ALPACA_KEY", "")
+	t.Setenv("ALPACA_SECRET", "")
+	out, err := poppie(t, "config", "validate")
+	require.NoError(t, err)
+	require.Contains(t, out, "second sources: none configured (ALPACA_KEY, ALPACA_SECRET)")
+
+	t.Setenv("ALPACA_KEY", "k")
+	t.Setenv("ALPACA_SECRET", "s")
+	out, err = poppie(t, "config", "validate")
+	require.NoError(t, err)
+	require.NotContains(t, out, "second sources")
+	require.NotContains(t, out, "stock gate off")
+
+	p, err := profile.Load("arbitrum-c")
+	require.NoError(t, err)
+	cfg := &config.Config{AlpacaKey: "k", AlpacaSecret: "s"}
+	require.Len(t, secondSources(cfg, p), 1)
+	p.StockGate = profile.StockGate{Off: true}
+	require.Empty(t, secondSources(cfg, p), "gate off: no source even with credentials")
+	require.Contains(t, keeper.Gaps(facts(cfg, p)), "stock gate off: D11 is not enforced, names are priced on Data Streams alone")
 }

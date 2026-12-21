@@ -1,6 +1,6 @@
 // Package quotes provides timestamped second-source stock quotes for the
-// stock-price gate. Every quote carries the vendor's own timestamp, and the
-// price is the raw stock price.
+// stock-price gate (D11). Every quote carries the vendor's own timestamp, and
+// the price is the raw stock price.
 package quotes
 
 import (
@@ -8,28 +8,23 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
-	"sync"
 	"time"
 
-	"github.com/oku-trade/poppie/internal/datastreams"
 	"github.com/oku-trade/poppie/internal/httpx"
 )
 
-// Vendor base URLs.
-const (
-	AlphaVantageURL = "https://www.alphavantage.co"
-	PolygonURL      = "https://api.polygon.io"
-)
+// AlpacaURL is Alpaca's market data API (not the trading API).
+const AlpacaURL = "https://data.alpaca.markets"
+
+// alpacaBatch is the number of symbols per snapshots request.
+const alpacaBatch = 100
 
 // Quote is one vendor quote.
 type Quote struct {
 	Price float64
-	// Time is the vendor's trade or quote time, not the fetch time.
+	// Time is the vendor's trade time, not the fetch time.
 	Time time.Time
-	// Field is the vendor field used.
-	Field string
 }
 
 // Source returns quotes by ticker. A missing ticker is "no data"; an error
@@ -39,164 +34,64 @@ type Source interface {
 	Quotes(ctx context.Context, tickers []string) (map[string]Quote, error)
 }
 
-// AlphaVantage reads REALTIME_BULK_QUOTES (up to 100 symbols per call).
-// During extended hours "close" is the regular close and only
-// extended_hours_quote is live. The key can only go in the query string;
-// httpx keeps it out of errors.
-type AlphaVantage struct {
-	base, key string
-	http      *httpx.Client
+// Alpaca reads multi-symbol snapshots from the free IEX feed, with the
+// credentials in headers only.
+//
+// The gate compares the Data Streams mid with the quote and judges freshness
+// by the quote's own time. Alpaca's latestTrade is used in every session: it
+// is an execution at the market, and its time is when it printed, so a name
+// that has not traded on IEX within the session's max_quote_age is "no data"
+// rather than an old price under a fresh time. latestQuote is not used: it is
+// IEX's own book, not the NBBO, and outside the regular session it is often
+// one-sided or wide, so its midpoint is not comparable with the consolidated
+// mid of the Data Streams report. IEX trades only 08:00-17:00 ET, so before
+// 08:00 and after 17:00 every name is stale.
+type Alpaca struct {
+	base, key, secret string
+	http              *httpx.Client
 }
 
-// NewAlphaVantage returns the production client.
-func NewAlphaVantage(key string) *AlphaVantage { return NewAlphaVantageAt(AlphaVantageURL, key) }
+// NewAlpaca returns the production client.
+func NewAlpaca(key, secret string) *Alpaca { return NewAlpacaAt(AlpacaURL, key, secret) }
 
-// NewAlphaVantageAt is NewAlphaVantage against another base URL (tests only).
-func NewAlphaVantageAt(base, key string) *AlphaVantage {
-	return &AlphaVantage{base: strings.TrimRight(base, "/"), key: key, http: httpx.New("alphavantage", 10*time.Second, 3)}
+// NewAlpacaAt is NewAlpaca against another base URL (tests only).
+func NewAlpacaAt(base, key, secret string) *Alpaca {
+	return &Alpaca{base: strings.TrimRight(base, "/"), key: key, secret: secret, http: httpx.New("alpaca", 10*time.Second, 3)}
 }
 
-func (a *AlphaVantage) Name() string { return "alphavantage" }
+func (a *Alpaca) Name() string { return "alpaca" }
 
-type avBulk struct {
-	Data []struct {
-		Symbol             string `json:"symbol"`
-		Timestamp          string `json:"timestamp"`
-		Close              string `json:"close"`
-		ExtendedHoursQuote string `json:"extended_hours_quote"`
-	} `json:"data"`
-	Message string `json:"message"`
+type alpacaSnapshot struct {
+	LatestTrade *struct {
+		P float64   `json:"p"`
+		T time.Time `json:"t"`
+	} `json:"latestTrade"`
 }
 
-func (a *AlphaVantage) Quotes(ctx context.Context, tickers []string) (map[string]Quote, error) {
-	ny := datastreams.NewYork
+// Quotes fails if any request fails; a symbol without a positive, dated
+// latest trade is missing.
+func (a *Alpaca) Quotes(ctx context.Context, tickers []string) (map[string]Quote, error) {
+	h := http.Header{}
+	h.Set("APCA-API-KEY-ID", a.key)
+	h.Set("APCA-API-SECRET-KEY", a.secret)
 	out := map[string]Quote{}
-	for start := 0; start < len(tickers); start += 100 {
-		end := min(start+100, len(tickers))
-		q := url.Values{"function": {"REALTIME_BULK_QUOTES"}, "symbol": {strings.ToUpper(strings.Join(tickers[start:end], ","))}, "apikey": {a.key}}
-		var resp avBulk
-		code, err := a.http.GetJSON(ctx, a.base+"/query?"+q.Encode(), nil, &resp)
+	for start := 0; start < len(tickers); start += alpacaBatch {
+		syms := strings.ToUpper(strings.Join(tickers[start:min(start+alpacaBatch, len(tickers))], ","))
+		q := url.Values{"feed": {"iex"}, "symbols": {syms}}
+		var resp map[string]*alpacaSnapshot
+		code, err := a.http.GetJSON(ctx, a.base+"/v2/stocks/snapshots?"+q.Encode(), h, &resp)
 		if err != nil {
 			return nil, err
 		}
 		if code < 200 || code > 299 {
-			return nil, fmt.Errorf("alphavantage: HTTP %d", code)
+			return nil, fmt.Errorf("alpaca: HTTP %d", code)
 		}
-		if len(resp.Data) == 0 && resp.Message != "" {
-			return nil, fmt.Errorf("alphavantage: vendor message (%d chars)", len(resp.Message))
-		}
-		for _, d := range resp.Data {
-			ts, err := time.ParseInLocation("2006-01-02 15:04:05.000", d.Timestamp, ny)
-			if err != nil {
-				if ts, err = time.ParseInLocation("2006-01-02 15:04:05", d.Timestamp, ny); err != nil {
-					continue
-				}
-			}
-			// Outside the regular session only the extended-hours quote counts,
-			// never the old close under a fresh timestamp (KEEP-3).
-			field, raw := "close", d.Close
-			if !inRegularSession(ts, ny) {
-				if d.ExtendedHoursQuote == "" {
-					continue
-				}
-				field, raw = "extended_hours_quote", d.ExtendedHoursQuote
-			}
-			p, err := strconv.ParseFloat(raw, 64)
-			if err != nil || !(p > 0) {
+		for sym, s := range resp {
+			if s == nil || s.LatestTrade == nil || !(s.LatestTrade.P > 0) || s.LatestTrade.T.IsZero() {
 				continue
 			}
-			out[strings.ToUpper(d.Symbol)] = Quote{Price: p, Time: ts, Field: field}
+			out[strings.ToUpper(sym)] = Quote{Price: s.LatestTrade.P, Time: s.LatestTrade.T}
 		}
 	}
 	return out, nil
-}
-
-// inRegularSession reports 09:30-16:00 New York on a weekday.
-func inRegularSession(t time.Time, ny *time.Location) bool {
-	et := t.In(ny)
-	if et.Weekday() == time.Saturday || et.Weekday() == time.Sunday {
-		return false
-	}
-	m := et.Hour()*60 + et.Minute()
-	return m >= 9*60+30 && m < 16*60
-}
-
-// Polygon reads the single-ticker snapshot, Workers at a time, with the key
-// in the Authorization header. Uses lastTrade, else the last minute bar.
-type Polygon struct {
-	base, key string
-	http      *httpx.Client
-	Workers   int
-}
-
-// NewPolygon returns the production client.
-func NewPolygon(key string) *Polygon { return NewPolygonAt(PolygonURL, key) }
-
-// NewPolygonAt is NewPolygon against another base URL (tests only).
-func NewPolygonAt(base, key string) *Polygon {
-	return &Polygon{base: strings.TrimRight(base, "/"), key: key, http: httpx.New("polygon", 10*time.Second, 3), Workers: 8}
-}
-
-func (p *Polygon) Name() string { return "polygon" }
-
-type polySnap struct {
-	Ticker struct {
-		LastTrade struct {
-			P float64 `json:"p"`
-			T int64   `json:"t"` // ns
-		} `json:"lastTrade"`
-		Min struct {
-			C float64 `json:"c"`
-			T int64   `json:"t"` // ms
-		} `json:"min"`
-	} `json:"ticker"`
-}
-
-// Quotes fails only when every ticker failed.
-func (p *Polygon) Quotes(ctx context.Context, tickers []string) (map[string]Quote, error) {
-	out := map[string]Quote{}
-	var lastErr error
-	var mu sync.Mutex
-	var wg sync.WaitGroup
-	sem := make(chan struct{}, max(1, p.Workers))
-	for _, t := range tickers {
-		wg.Add(1)
-		sem <- struct{}{}
-		go func() {
-			defer wg.Done()
-			defer func() { <-sem }()
-			q, ok, err := p.one(ctx, t)
-			mu.Lock()
-			defer mu.Unlock()
-			if err != nil {
-				lastErr = err
-			} else if ok {
-				out[strings.ToUpper(t)] = q
-			}
-		}()
-	}
-	wg.Wait()
-	if len(out) == 0 && lastErr != nil {
-		return nil, lastErr
-	}
-	return out, nil
-}
-
-func (p *Polygon) one(ctx context.Context, t string) (Quote, bool, error) {
-	var s polySnap
-	code, err := p.http.GetJSON(ctx, p.base+"/v2/snapshot/locale/us/markets/stocks/tickers/"+url.PathEscape(strings.ToUpper(t)),
-		http.Header{"Authorization": {"Bearer " + p.key}}, &s)
-	if err != nil {
-		return Quote{}, false, err
-	}
-	if code < 200 || code > 299 {
-		return Quote{}, false, fmt.Errorf("polygon %s: HTTP %d", t, code)
-	}
-	switch {
-	case s.Ticker.LastTrade.P > 0 && s.Ticker.LastTrade.T > 0:
-		return Quote{Price: s.Ticker.LastTrade.P, Time: time.Unix(0, s.Ticker.LastTrade.T), Field: "lastTrade"}, true, nil
-	case s.Ticker.Min.C > 0 && s.Ticker.Min.T > 0:
-		return Quote{Price: s.Ticker.Min.C, Time: time.UnixMilli(s.Ticker.Min.T), Field: "min.c"}, true, nil
-	}
-	return Quote{}, false, nil
 }

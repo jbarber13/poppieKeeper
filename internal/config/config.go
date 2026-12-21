@@ -20,13 +20,16 @@ type Config struct {
 	// Data Streams credentials (secrets).
 	StreamsUser   string // STREAMS_USER_ID
 	StreamsSecret string // STREAMS_SECRET
-	Discord       string // POPPIE_DISCORD_WEBHOOK (secret)
-	Listen        string // POPPIE_LISTEN, default :8080
-	LogLevel      slog.Level
+	// Alpaca market data credentials (secrets): the D11 second source.
+	AlpacaKey    string // ALPACA_KEY
+	AlpacaSecret string // ALPACA_SECRET
+	Discord      string // POPPIE_DISCORD_WEBHOOK (secret)
+	Listen       string // POPPIE_LISTEN, default :8080
+	LogLevel     slog.Level
 }
 
 // secrets are unset once read.
-var secrets = []string{"POPPIE_RPC_URL", "KEEPER_PRIVATE_KEY", "STREAMS_USER_ID", "STREAMS_SECRET", "POPPIE_DISCORD_WEBHOOK"}
+var secrets = []string{"POPPIE_RPC_URL", "KEEPER_PRIVATE_KEY", "STREAMS_USER_ID", "STREAMS_SECRET", "ALPACA_KEY", "ALPACA_SECRET", "POPPIE_DISCORD_WEBHOOK"}
 
 // Load reads the environment through getenv and unsets the secrets through
 // unsetenv (os.Getenv, os.Unsetenv in main).
@@ -41,6 +44,7 @@ func Load(getenv func(string) string, unsetenv func(string) error) (*Config, err
 		Profile: get("POPPIE_PROFILE", ""), RPCURL: get("POPPIE_RPC_URL", ""), StateDir: get("POPPIE_STATE_DIR", "/data"),
 		PrivateKey: get("KEEPER_PRIVATE_KEY", ""), KMSKeyName: get("POPPIE_KMS_KEY_NAME", ""),
 		StreamsUser: get("STREAMS_USER_ID", ""), StreamsSecret: get("STREAMS_SECRET", ""),
+		AlpacaKey: get("ALPACA_KEY", ""), AlpacaSecret: get("ALPACA_SECRET", ""),
 		Discord: get("POPPIE_DISCORD_WEBHOOK", ""), Listen: get("POPPIE_LISTEN", ":8080"),
 	}
 	for _, k := range secrets {
@@ -76,6 +80,9 @@ func (c *Config) CheckRun() error {
 	}
 	if c.StreamsUser == "" || c.StreamsSecret == "" {
 		errs = append(errs, errors.New("STREAMS_USER_ID and STREAMS_SECRET are required"))
+	}
+	if (c.AlpacaKey == "") != (c.AlpacaSecret == "") {
+		errs = append(errs, errors.New("set both ALPACA_KEY and ALPACA_SECRET, or neither"))
 	}
 	if err := c.CheckSigner(); err != nil {
 		errs = append(errs, err)

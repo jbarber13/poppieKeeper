@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"math/big"
 	"os"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -41,8 +42,8 @@ func TestEmbeddedArbitrumC(t *testing.T) {
 	}
 	_, ok = p.Asset("rUSO")
 	require.False(t, ok, "retired")
-	require.True(t, p.StockGate.Off, "the test deployment has no second source")
-	require.True(t, p.StockGate.Prices("overnight"))
+	require.Equal(t, StockGate{Sessions: map[string]StockSession{"regular": {Tolerance: 0.02, MaxQuoteAge: Duration{5 * time.Minute}}}},
+		p.StockGate, "gate on, regular only: the IEX feed trades 08:00-17:00 ET and covers no whole other session (K-19)")
 	require.Equal(t, StateStore{}, p.State, "the file store (POPPIE_STATE_DIR)")
 	p.State = StateStore{Store: StoreGCS, Bucket: "poppie-keeper-state", Prefix: "keeper/arbitrum-c"}
 	require.NoError(t, p.Validate())
@@ -59,22 +60,29 @@ func gated() StockGate {
 func TestStockGateOff(t *testing.T) {
 	raw, err := os.ReadFile("profiles/arbitrum-c.json")
 	require.NoError(t, err)
-	require.Contains(t, string(raw), `"stock_gate": "off"`)
+	committed := regexp.MustCompile(`"stock_gate": \{(?s:.*?)\n  \},`)
+	require.Len(t, committed.FindAllString(string(raw), -1), 1)
+	with := func(gate string) (*Profile, error) {
+		return Parse([]byte(committed.ReplaceAllLiteralString(string(raw), `"stock_gate": `+gate+`,`)))
+	}
 
 	// Only the literal "off" or an object.
-	_, err = Parse([]byte(strings.Replace(string(raw), `"stock_gate": "off"`, `"stock_gate": "on"`, 1)))
+	_, err = with(`"on"`)
 	require.ErrorContains(t, err, `want "off"`)
-	_, err = Parse([]byte(strings.Replace(string(raw), `"stock_gate": "off"`, `"stock_gate": {"sessions": {"regular": {"tolerance": 0.02, "max_quote_age": "5m"}}, "mode": "off"}`, 1)))
+	_, err = with(`{"sessions": {"regular": {"tolerance": 0.02, "max_quote_age": "5m"}}, "mode": "off"}`)
 	require.ErrorContains(t, err, "unknown field")
-	on, err := Parse([]byte(strings.Replace(string(raw), `"stock_gate": "off"`, `"stock_gate": {"sessions": {"regular": {"tolerance": 0.02, "max_quote_age": "5m"}}}`, 1)))
+	off, err := with(`"off"`)
 	require.NoError(t, err)
-	require.False(t, on.StockGate.Off)
+	require.True(t, off.StockGate.Off)
+	require.True(t, off.StockGate.Prices("overnight"))
+	on, err := Load("arbitrum-c")
+	require.NoError(t, err)
 	require.True(t, on.StockGate.Prices("regular"))
+	require.False(t, on.StockGate.Prices("extended"))
 	require.False(t, on.StockGate.Prices("overnight"))
 
 	// Refused in production.
-	p, err := Load("arbitrum-c")
-	require.NoError(t, err)
+	p := off
 	p.Tier = TierProduction
 	require.ErrorContains(t, p.Validate(), `stock_gate "off" is not allowed in the production tier`)
 	p.StockGate = gated()

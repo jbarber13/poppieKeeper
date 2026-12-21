@@ -34,7 +34,10 @@ func serve(ctx context.Context, cfg *config.Config, p *profile.Profile) error {
 			return fmt.Errorf("production tier refuses to start: %v", gaps)
 		}
 	default:
-		log.Warn("test tier: running without these guarantees", "event", "relaxed_guarantees", "relaxed", keeper.Relaxed(p, f))
+		log.Warn("test tier: running without these guarantees", "event", "relaxed_guarantees", "relaxed", keeper.Gaps(f))
+	}
+	if !f.GateOff && f.SecondSources == 0 {
+		log.Error("stock gate on with no second source: every cycle fails closed", "event", "no_second_sources", "error_kind", "no_second_sources")
 	}
 	ctx, stop := signal.NotifyContext(ctx, syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
@@ -70,7 +73,7 @@ func serve(ctx context.Context, cfg *config.Config, p *profile.Profile) error {
 	k, err := keeper.New(ctx, keeper.Deps{
 		Profile: p, Client: client, Signer: signer, Store: store,
 		Streams: datastreams.New(cfg.StreamsUser, cfg.StreamsSecret, p.DataStreams.FetchConcurrency),
-		Issuers: issuers, Alerts: alerts, Log: log, Listen: cfg.Listen,
+		Quotes:  secondSources(cfg, p), Issuers: issuers, Alerts: alerts, Log: log, Listen: cfg.Listen,
 	})
 	if err != nil {
 		return err

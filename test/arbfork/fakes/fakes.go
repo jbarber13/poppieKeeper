@@ -4,8 +4,7 @@
 //
 //   - DataStreams: Chainlink Data Streams /api/v1/reports/latest with
 //     ABI-encoded v11 (24/5 equities) or v8 reports;
-//   - AlphaVantage: REALTIME_BULK_QUOTES (schema from AV's sample);
-//   - Polygon: single-ticker snapshot;
+//   - Alpaca: IEX multi-symbol snapshots (latestTrade);
 package fakes
 
 import (
@@ -15,7 +14,6 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -283,74 +281,37 @@ func (b *quoteBook) get(t string) (Quote, bool, int) {
 	return q, ok, b.fail
 }
 
-var newYork, _ = time.LoadLocation("America/New_York")
-
-// AlphaVantage fakes REALTIME_BULK_QUOTES. Like the real API, it returns
-// "close" (regular-session price) and "extended_hours_quote"; the fake
-// puts the live price in close during 09:30-16:00 ET and in
-// extended_hours_quote otherwise.
-type AlphaVantage struct {
+// Alpaca fakes GET /v2/stocks/snapshots: one latestTrade per known symbol,
+// unknown symbols omitted, 401 without both credential headers.
+type Alpaca struct {
 	*httptest.Server
 	quoteBook
 }
 
-func NewAlphaVantage() *AlphaVantage {
-	a := &AlphaVantage{quoteBook: quoteBook{quotes: map[string]Quote{}}}
+func NewAlpaca() *Alpaca {
+	a := &Alpaca{quoteBook: quoteBook{quotes: map[string]Quote{}}}
 	a.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var data []map[string]string
+		if r.Header.Get("APCA-API-KEY-ID") == "" || r.Header.Get("APCA-API-SECRET-KEY") == "" {
+			http.Error(w, `{"message":"forbidden."}`, http.StatusUnauthorized)
+			return
+		}
+		out := map[string]any{}
 		code := 0
-		for _, t := range strings.Split(r.URL.Query().Get("symbol"), ",") {
+		for _, t := range strings.Split(r.URL.Query().Get("symbols"), ",") {
 			q, ok, c := a.get(t)
 			code = c
-			if !ok {
-				continue
+			if ok {
+				out[strings.ToUpper(t)] = map[string]any{"latestTrade": map[string]any{
+					"p": q.Price, "t": q.Time.UTC().Format(time.RFC3339Nano), "x": "V", "c": []string{"@"}}}
 			}
-			et := q.Time.In(newYork)
-			m := et.Hour()*60 + et.Minute()
-			reg := et.Weekday() != time.Saturday && et.Weekday() != time.Sunday && m >= 570 && m < 960
-			p := strconv.FormatFloat(q.Price, 'f', 4, 64)
-			row := map[string]string{"symbol": strings.ToUpper(t), "timestamp": et.Format("2006-01-02 15:04:05.000")}
-			if reg {
-				row["close"], row["extended_hours_quote"] = p, ""
-			} else {
-				row["close"], row["extended_hours_quote"] = strconv.FormatFloat(q.Price*0.99, 'f', 4, 64), p
-			}
-			data = append(data, row)
 		}
 		if code != 0 {
 			http.Error(w, "injected", code)
 			return
 		}
-		writeJSON(w, map[string]any{"endpoint": "Realtime Bulk Quotes", "data": data})
+		writeJSON(w, out)
 	}))
 	return a
-}
-
-// Polygon fakes the single-ticker snapshot.
-type Polygon struct {
-	*httptest.Server
-	quoteBook
-}
-
-func NewPolygon() *Polygon {
-	p := &Polygon{quoteBook: quoteBook{quotes: map[string]Quote{}}}
-	p.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		t := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
-		q, ok, code := p.get(t)
-		if code != 0 {
-			http.Error(w, "injected", code)
-			return
-		}
-		if !ok {
-			http.Error(w, `{"status":"NOT_FOUND"}`, 404)
-			return
-		}
-		writeJSON(w, map[string]any{"status": "OK", "ticker": map[string]any{
-			"ticker": t, "lastTrade": map[string]any{"p": q.Price, "t": q.Time.UnixNano()},
-			"min": map[string]any{"c": q.Price, "t": q.Time.UnixMilli()},
-		}})
-	}))
-	return p
 }
 
 func writeJSON(w http.ResponseWriter, v any) {

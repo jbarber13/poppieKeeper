@@ -18,6 +18,7 @@ import (
 	"github.com/oku-trade/poppie/internal/config"
 	"github.com/oku-trade/poppie/internal/keeper"
 	"github.com/oku-trade/poppie/internal/profile"
+	"github.com/oku-trade/poppie/internal/quotes"
 )
 
 // version is set at build time: -ldflags "-X main.version=...".
@@ -34,7 +35,7 @@ const usage = `usage:
 
 Environment: POPPIE_PROFILE, POPPIE_RPC_URL, POPPIE_STATE_DIR (/data; file store),
 GOOGLE_APPLICATION_CREDENTIALS (gcs store), KEEPER_PRIVATE_KEY or POPPIE_KMS_KEY_NAME,
-STREAMS_USER_ID, STREAMS_SECRET, POPPIE_DISCORD_WEBHOOK, POPPIE_LISTEN (:8080),
+STREAMS_USER_ID, STREAMS_SECRET, ALPACA_KEY, ALPACA_SECRET, POPPIE_DISCORD_WEBHOOK, POPPIE_LISTEN (:8080),
 POPPIE_LOG_LEVEL (INFO).
 `
 
@@ -108,9 +109,18 @@ func newSigner(ctx context.Context, cfg *config.Config, p *profile.Profile) (cha
 	return s, func() { client.Close() }, nil
 }
 
+// secondSources is the D11 second source: none with the stock gate off, and
+// none without Alpaca credentials (every cycle then fails closed).
+func secondSources(cfg *config.Config, p *profile.Profile) []quotes.Source {
+	if p.StockGate.Off || cfg.AlpacaKey == "" || cfg.AlpacaSecret == "" {
+		return nil
+	}
+	return []quotes.Source{quotes.NewAlpaca(cfg.AlpacaKey, cfg.AlpacaSecret)}
+}
+
 func facts(cfg *config.Config, p *profile.Profile) keeper.Facts {
-	return keeper.Facts{KMS: cfg.KMSKeyName != "", Discord: cfg.Discord != "", Verified: !p.DataStreams.UnverifiedReports,
-		SharedState: p.State.Store == profile.StoreGCS}
+	return keeper.Facts{KMS: cfg.KMSKeyName != "", GateOff: p.StockGate.Off, SecondSources: len(secondSources(cfg, p)),
+		Discord: cfg.Discord != "", Verified: !p.DataStreams.UnverifiedReports, SharedState: p.State.Store == profile.StoreGCS}
 }
 
 func configCmd(args []string, cfg *config.Config, p *profile.Profile, out io.Writer) error {
@@ -126,15 +136,12 @@ func configCmd(args []string, cfg *config.Config, p *profile.Profile, out io.Wri
 	switch profile.Tier(*tier) {
 	case profile.TierProduction:
 		gaps := keeper.Gaps(facts(cfg, p))
-		if p.StockGate.Off {
-			gaps = append(gaps, "stock gate off (not allowed in production)")
-		}
 		fmt.Fprintf(out, "production gaps (%d):\n  - %s\n", len(gaps), strings.Join(gaps, "\n  - "))
 		if len(gaps) > 0 {
 			return fmt.Errorf("not ready for the production tier")
 		}
 	case profile.TierTest:
-		r := keeper.Relaxed(p, facts(cfg, p))
+		r := keeper.Gaps(facts(cfg, p))
 		fmt.Fprintf(out, "test tier: relaxed guarantees (%d):\n  - %s\n", len(r), strings.Join(r, "\n  - "))
 	default:
 		return fmt.Errorf("--tier %q: want test or production", *tier)

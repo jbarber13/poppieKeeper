@@ -49,7 +49,14 @@
     "fetch_concurrency": 8,
     "verifier_proxy": "0x478Aa2aC9F6D65F84e09D9185d126c3a17c2a93C"
   },
-  "stock_gate": "off",
+  "stock_gate": {
+    "sessions": {
+      "regular": {
+        "tolerance": 0.02,
+        "max_quote_age": "5m"
+      }
+    }
+  },
   "reality": {
     "registry": "0xd01f8AA971A3f4d13d52299bDD30225B1D7F40F1",
     "beacon": "0x9a570740FaF9C77255e389a7BcCB7D460A5f4948",

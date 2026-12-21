@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/oku-trade/poppie/internal/profile"
 	"github.com/oku-trade/poppie/internal/state"
 )
 
@@ -119,7 +118,10 @@ func unhealthy(s *snapshot, cadence time.Duration, now time.Time) string {
 
 // Facts are the deployment facts the tier rules check.
 type Facts struct {
-	KMS           bool // the signer is a KMS key
+	KMS bool // the signer is a KMS key
+	// GateOff: the profile turns the stock gate (D11) off.
+	GateOff bool
+	// SecondSources: second sources wired with the gate on.
 	SecondSources int
 	Discord       bool
 	// Verified: Data Streams DON report signatures are verified (K-14).
@@ -128,15 +130,19 @@ type Facts struct {
 	SharedState bool
 }
 
-// Gaps lists what the production tier requires and this deployment lacks.
-// Quorum RPC is not implemented, so production always has gaps.
+// Gaps lists the guarantees this deployment runs without: the production
+// tier refuses to start with any, the test tier logs them. Quorum RPC is not
+// implemented, so production always has gaps.
 func Gaps(f Facts) []string {
 	var g []string
 	if !f.KMS {
 		g = append(g, "signer: a local private key, not a KMS key")
 	}
-	if f.SecondSources < 1 {
-		g = append(g, "second sources: none configured (D11 needs at least one)")
+	switch {
+	case f.GateOff:
+		g = append(g, "stock gate off: D11 is not enforced, names are priced on Data Streams alone")
+	case f.SecondSources < 1:
+		g = append(g, "second sources: none configured (ALPACA_KEY, ALPACA_SECRET); the stock gate is on, so every cycle fails no_second_sources")
 	}
 	g = append(g, "RPC: one endpoint, no quorum (multi-RPC quorum is not implemented)")
 	if !f.SharedState {
@@ -147,15 +153,6 @@ func Gaps(f Facts) []string {
 	}
 	if !f.Verified {
 		g = append(g, "Data Streams: DON report signatures are not verified (data_streams.unverified_reports)")
-	}
-	return g
-}
-
-// Relaxed lists the guarantees a test-tier deployment runs without.
-func Relaxed(p *profile.Profile, f Facts) []string {
-	g := Gaps(f)
-	if p.StockGate.Off {
-		g = append(g, "stock gate off: D11 is not enforced, names are priced on Data Streams alone")
 	}
 	return g
 }

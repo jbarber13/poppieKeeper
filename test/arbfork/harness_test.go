@@ -1,7 +1,7 @@
 // Package arbfork runs the keeper end to end against a local anvil fork of
 // Arbitrum One: real Reality rTokens, a freshly deployed PoppieEulerOracle,
 // the keeper service (push cycle, D21, operator log) with a local signer, and
-// fake Data Streams / second-source API servers. Issuer keys are
+// fake Data Streams / Alpaca API servers. Issuer keys are
 // impersonated to create corporate actions, pauses and fees.
 //
 // Needs ARB_RPC_URL, anvil and forge; skipped otherwise.
@@ -65,19 +65,20 @@ var basePrice = map[string]float64{
 }
 
 type harness struct {
-	t        *testing.T
-	ctx      context.Context
-	rpc      *rpc.Client // anvil, direct
-	eth      *ethclient.Client
-	proxy    *proxy // what the keeper talks to
-	client   *chain.Client
-	oracle   common.Address
-	seqFeed  common.Address
-	kms      *kmsfake.Server // set with harnessOpts.kms
-	signer   chain.Signer
-	ds       *fakes.DataStreams
-	av       *fakes.AlphaVantage
-	poly     *fakes.Polygon
+	t       *testing.T
+	ctx     context.Context
+	rpc     *rpc.Client // anvil, direct
+	eth     *ethclient.Client
+	proxy   *proxy // what the keeper talks to
+	client  *chain.Client
+	oracle  common.Address
+	seqFeed common.Address
+	kms     *kmsfake.Server // set with harnessOpts.kms
+	signer  chain.Signer
+	ds      *fakes.DataStreams
+	alpaca  *fakes.Alpaca
+	// noSource builds the keeper without a second source (no credentials).
+	noSource bool
 	assets   []profile.Asset
 	p        *profile.Profile
 	store    *state.Store
@@ -121,6 +122,9 @@ type harnessOpts struct {
 	profile func(*profile.Profile)
 	// before runs on the initial state before the keeper loads it.
 	before func(*harness, *state.State)
+	// noSource builds the keeper without a second source, as with no
+	// ALPACA_KEY/ALPACA_SECRET.
+	noSource bool
 }
 
 func newHarness(t *testing.T, assets []profile.Asset) *harness {
@@ -191,19 +195,19 @@ func newHarnessWith(t *testing.T, assets []profile.Asset, o harnessOpts) *harnes
 	h.oracle = h.deploy("PoppieEulerOracle.sol", "PoppieEulerOracle", ctor)
 
 	// Fakes.
-	h.ds, h.av, h.poly = fakes.NewDataStreams(), fakes.NewAlphaVantage(), fakes.NewPolygon()
-	t.Cleanup(func() { h.ds.Close(); h.av.Close(); h.poly.Close() })
+	h.ds, h.alpaca = fakes.NewDataStreams(), fakes.NewAlpaca()
+	h.noSource = o.noSource
+	t.Cleanup(func() { h.ds.Close(); h.alpaca.Close() })
 
 	// The profile: arbitrum-c with the fork's contracts, the assets under
-	// test, and the stock gate on (regular 2%, extended 3%; overnight not
-	// priced) with both second sources, as the reference keeper ran here.
+	// test, and its stock gate (regular 2%, 5 min) plus an extended session
+	// (3%, 15 min) so pre-market scenarios price; the fake Alpaca quotes
+	// every session. Overnight is not priced.
 	p, err := profile.Load("arbitrum-c")
 	require.NoError(t, err)
 	p.Oracle, p.SequencerFeed, p.ExpectedKeeper, p.Assets = h.oracle, h.seqFeed, h.signer.Address(), assets
-	p.StockGate = profile.StockGate{Sessions: map[string]profile.StockSession{
-		"regular":  {Tolerance: 0.02, MaxQuoteAge: profile.Duration{Duration: 5 * time.Minute}},
-		"extended": {Tolerance: 0.03, MaxQuoteAge: profile.Duration{Duration: 15 * time.Minute}},
-	}}
+	require.False(t, p.StockGate.Off)
+	p.StockGate.Sessions["extended"] = profile.StockSession{Tolerance: 0.03, MaxQuoteAge: profile.Duration{Duration: 15 * time.Minute}}
 	p.Follower.PinDepth = 0 // anvil mines only on transactions
 	p.Sender.ConfirmTimeout = profile.Duration{Duration: 20 * time.Second}
 	// anvil suggests a 1 gwei tip (Arbitrum: 0), above the profile's 1 gwei cap.
@@ -268,8 +272,8 @@ func (h *harness) newKeeper(listen string) *keeper.Keeper {
 	reg, err := issuer.NewRegistry(reality.New(h.p))
 	require.NoError(h.t, err)
 	var sources []quotes.Source
-	if !h.p.StockGate.Off {
-		sources = []quotes.Source{quotes.NewAlphaVantageAt(h.av.URL, "k"), quotes.NewPolygonAt(h.poly.URL, "k")}
+	if !h.p.StockGate.Off && !h.noSource {
+		sources = []quotes.Source{quotes.NewAlpacaAt(h.alpaca.URL, "k", "s")}
 	}
 	k, err := keeper.New(h.ctx, keeper.Deps{
 		Profile: h.p, Client: h.client, Signer: h.signer, Store: h.store,
@@ -329,8 +333,8 @@ func (h *harness) warp(d time.Duration) {
 	h.mine()
 }
 
-// refreshFeeds publishes the current stock prices to Data Streams and both
-// second sources at the keeper's now, in the given market status.
+// refreshFeeds publishes the current stock prices to Data Streams and the
+// second source at the keeper's now, in the given market status.
 func (h *harness) refreshFeeds(status uint32) {
 	now := h.now()
 	for _, a := range h.assets {
@@ -338,8 +342,7 @@ func (h *harness) refreshFeeds(status uint32) {
 		for _, id := range a.Feeds.All() {
 			h.ds.Set(id, fakes.Price18(p), now, status)
 		}
-		h.av.Set(a.Ticker, p, now)
-		h.poly.Set(a.Ticker, p, now)
+		h.alpaca.Set(a.Ticker, p, now)
 	}
 }
 

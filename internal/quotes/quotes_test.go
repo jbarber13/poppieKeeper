@@ -2,77 +2,70 @@ package quotes
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"sync/atomic"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
 
-// Outside regular hours Alpha Vantage's close is the previous regular
-// close. Without an extended-hours quote the ticker has no data (KEEP-3).
-func TestAlphaVantageSessionFields(t *testing.T) {
+func TestAlpacaSnapshots(t *testing.T) {
+	var calls []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		require.Equal(t, "k", r.URL.Query().Get("apikey"))
-		require.Equal(t, "REG,EXT,NOEXT", r.URL.Query().Get("symbol"))
-		_, _ = w.Write([]byte(`{"data":[
-			{"symbol":"REG","timestamp":"2026-11-10 11:00:00.000","close":"100","extended_hours_quote":"99"},
-			{"symbol":"EXT","timestamp":"2026-11-10 18:00:00.000","close":"100","extended_hours_quote":"101"},
-			{"symbol":"NOEXT","timestamp":"2026-11-10 18:00:00.000","close":"100","extended_hours_quote":""}
-		]}`))
-	}))
-	defer srv.Close()
-	got, err := NewAlphaVantageAt(srv.URL, "k").Quotes(context.Background(), []string{"reg", "ext", "noext"})
-	require.NoError(t, err)
-	require.Equal(t, 100.0, got["REG"].Price)
-	require.Equal(t, "close", got["REG"].Field)
-	require.Equal(t, 101.0, got["EXT"].Price)
-	require.Equal(t, "extended_hours_quote", got["EXT"].Field)
-	_, ok := got["NOEXT"]
-	require.False(t, ok, "previous close must not count as an extended-hours quote")
-}
-
-// The query-string key never reaches an error.
-func TestAlphaVantageErrorsHideKey(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`{"message":"invalid key SECRETKEY"}`))
-	}))
-	url := srv.URL
-	_, err := NewAlphaVantageAt(url, "SECRETKEY").Quotes(context.Background(), []string{"A"})
-	require.Error(t, err)
-	require.NotContains(t, err.Error(), "SECRETKEY")
-	srv.Close()
-	_, err = NewAlphaVantageAt(url, "SECRETKEY").Quotes(context.Background(), []string{"A"})
-	require.EqualError(t, err, "alphavantage: connection refused")
-}
-
-func TestPolygonHeaderKeyConcurrentAndPartial(t *testing.T) {
-	var inflight, peak atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		n := inflight.Add(1)
-		defer inflight.Add(-1)
-		for {
-			p := peak.Load()
-			if n <= p || peak.CompareAndSwap(p, n) {
-				break
+		require.Equal(t, "/v2/stocks/snapshots", r.URL.Path)
+		require.Equal(t, "iex", r.URL.Query().Get("feed"))
+		require.Equal(t, "KEYID", r.Header.Get("APCA-API-KEY-ID"))
+		require.Equal(t, "SECRET", r.Header.Get("APCA-API-SECRET-KEY"))
+		require.NotContains(t, r.URL.RawQuery, "KEYID")
+		require.NotContains(t, r.URL.RawQuery, "SECRET")
+		syms := r.URL.Query().Get("symbols")
+		calls = append(calls, syms)
+		var body []string
+		for _, s := range strings.Split(syms, ",") {
+			switch s {
+			case "NOTRADE":
+				body = append(body, `"NOTRADE":{"latestQuote":{"ap":10,"bp":9,"t":"2026-12-21T18:11:00Z"}}`)
+			case "NULL":
+				body = append(body, `"NULL":null`)
+			case "ZERO":
+				body = append(body, `"ZERO":{"latestTrade":{"p":0,"t":"2026-12-21T18:11:00Z"}}`)
+			case "GONE":
+			default:
+				body = append(body, fmt.Sprintf(`%q:{"latestTrade":{"p":101.25,"t":"2026-12-21T18:11:02.123456789Z","x":"V","c":["@"]}}`, s))
 			}
 		}
-		require.Equal(t, "Bearer k", r.Header.Get("Authorization"))
-		require.Empty(t, r.URL.RawQuery, "no key in the URL")
-		if r.URL.Path == "/v2/snapshot/locale/us/markets/stocks/tickers/BAD" {
-			w.WriteHeader(404)
-			return
-		}
-		_, _ = w.Write([]byte(`{"status":"OK","ticker":{"lastTrade":{"p":50,"t":1762790400000000000}}}`))
+		_, _ = w.Write([]byte("{" + strings.Join(body, ",") + "}"))
 	}))
 	defer srv.Close()
-	got, err := NewPolygonAt(srv.URL, "k").Quotes(context.Background(), []string{"A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "BAD"})
-	require.NoError(t, err, "one failing ticker does not fail the source")
-	require.Len(t, got, 10)
-	require.Equal(t, "lastTrade", got["A"].Field)
-	require.LessOrEqual(t, peak.Load(), int32(8))
 
-	_, err = NewPolygonAt(srv.URL, "k").Quotes(context.Background(), []string{"BAD"})
-	require.EqualError(t, err, "polygon BAD: HTTP 404")
+	tickers := []string{"aapl", "NOTRADE", "NULL", "ZERO", "GONE"}
+	for i := range 145 {
+		tickers = append(tickers, fmt.Sprintf("T%d", i))
+	}
+	got, err := NewAlpacaAt(srv.URL, "KEYID", "SECRET").Quotes(context.Background(), tickers)
+	require.NoError(t, err)
+	require.Len(t, calls, 2, "150 symbols in batches of 100")
+	require.Len(t, strings.Split(calls[0], ","), 100)
+	require.Len(t, strings.Split(calls[1], ","), 50)
+	require.Equal(t, Quote{Price: 101.25, Time: time.Date(2026, 12, 21, 18, 11, 2, 123456789, time.UTC)}, got["AAPL"])
+	require.Len(t, got, 146, "no trade, null, zero price and absent symbols are missing")
+	for _, s := range []string{"NOTRADE", "NULL", "ZERO", "GONE"} {
+		require.NotContains(t, got, s)
+	}
+}
+
+// A failed request fails the whole source, and credentials never reach the error.
+func TestAlpacaFailures(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, `{"message":"forbidden KEYID"}`, http.StatusForbidden)
+	}))
+	url := srv.URL
+	_, err := NewAlpacaAt(url, "KEYID", "SECRET").Quotes(context.Background(), []string{"A"})
+	require.EqualError(t, err, "alpaca: HTTP 403")
+	srv.Close()
+	_, err = NewAlpacaAt(url, "KEYID", "SECRET").Quotes(context.Background(), []string{"A"})
+	require.EqualError(t, err, "alpaca: connection refused")
 }
