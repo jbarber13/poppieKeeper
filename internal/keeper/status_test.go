@@ -76,10 +76,12 @@ func TestGaps(t *testing.T) {
 	require.Contains(t, all, "second sources: none configured (ALPACA_KEY, ALPACA_SECRET); the stock gate is on, so every cycle fails no_second_sources")
 	require.Contains(t, all, "Data Streams: DON report signatures are not verified (data_streams.unverified_reports)")
 	require.Contains(t, all, "state store: a local volume, not a shared store (state.store gcs, K-51)")
-	best := Gaps(Facts{KMS: true, SecondSources: 1, Discord: true, Verified: true, SharedState: true})
+	one := Gaps(Facts{KMS: true, SecondSources: 1, Discord: true, Verified: true, SharedState: true, RPCs: 1})
 	require.Equal(t, []string{
-		"RPC: one endpoint, no quorum (multi-RPC quorum is not implemented)",
-	}, best, "production never starts today")
+		"RPC: one read endpoint, no quorum (POPPIE_RPC_URLS with two or more endpoints, K-71)",
+	}, one)
+	require.Empty(t, Gaps(Facts{KMS: true, SecondSources: 1, Discord: true, Verified: true, SharedState: true, RPCs: 2}),
+		"a read quorum of two or more endpoints closes the last gap")
 	// The second-source gap goes only when the gate is enforced with a source.
 	off := Gaps(Facts{GateOff: true, Discord: true, Verified: true})
 	require.Contains(t, off, "stock gate off: D11 is not enforced, names are priced on Data Streams alone")

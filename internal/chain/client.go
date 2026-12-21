@@ -1,6 +1,7 @@
 // Package chain is the keeper's view of the chain: one RPC client with
-// block-hash pinned reads, the oracle binding, the log follower, the sender
-// (sole nonce owner) and the transaction signers.
+// block-hash pinned reads (by strict-majority quorum over the read
+// endpoints), the oracle binding, the log follower, the sender (sole nonce
+// owner) and the transaction signers.
 package chain
 
 import (
@@ -10,6 +11,8 @@ import (
 	"math/big"
 	"net/http"
 	"net/url"
+	"slices"
+	"sync"
 	"time"
 
 	"github.com/ethereum/go-ethereum"
@@ -32,50 +35,125 @@ const rpcTimeout = 20 * time.Second
 // sends every request to the real endpoint.
 const placeholder = "http://rpc.invalid/"
 
+// Endpoints are the RPC URLs (secrets: they may carry API keys).
+type Endpoints struct {
+	// Reads is the read quorum (K-71): pinned reads and receipts need a
+	// strict majority of identical answers. Reads[0] also sends
+	// transactions and answers node-local queries (nonce, gas, base fee).
+	Reads []string
+	// Logs serves eth_getLogs (K-72; "": Reads[0]).
+	Logs string
+}
+
 // Client is the one RPC client.
 type Client struct {
-	rpc       *rpc.Client
-	eth       *ethclient.Client
+	reads     []*endpoint
+	logs      *endpoint
+	quorum    int
 	chainID   *big.Int
+	profile   string
 	depth     uint64
 	maxLag    time.Duration
 	multicall common.Address
 	maxCalls  int
+
+	mu     sync.Mutex
+	health Health
 }
 
-// Dial connects to rawURL (http or https) and checks the chain ID against
-// the profile. No error it returns, now or later, contains the URL.
-func Dial(ctx context.Context, rawURL string, p *profile.Profile) (*Client, error) {
+func dial(ctx context.Context, rawURL, name string) (*endpoint, error) {
 	u, err := url.Parse(rawURL)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return nil, errors.New("rpc: endpoint must be an http(s) URL")
 	}
 	base := http.DefaultTransport.(*http.Transport).Clone()
-	hc := &http.Client{Timeout: rpcTimeout, Transport: &httpx.Transport{Label: "rpc", Base: base, Target: u}}
+	hc := &http.Client{Timeout: rpcTimeout, Transport: &httpx.Transport{Label: name, Base: base, Target: u}}
 	rc, err := rpc.DialOptions(ctx, placeholder, rpc.WithHTTPClient(hc))
 	if err != nil {
-		return nil, fmt.Errorf("rpc: dial: %w", err)
+		return nil, fmt.Errorf("rpc: %s: dial: %w", name, err)
 	}
-	c := &Client{rpc: rc, eth: ethclient.NewClient(rc), depth: p.Follower.PinDepth, maxLag: p.Keeper.MaxHeadLag.Duration,
-		multicall: p.Multicall, maxCalls: p.MulticallMaxCalls}
-	id, err := c.eth.ChainID(ctx)
-	if err != nil {
-		rc.Close()
-		return nil, fmt.Errorf("rpc: chain id: %w", err)
+	return &endpoint{name: name, rpc: rc}, nil
+}
+
+// Dial connects to the endpoints and checks their chain ID against the
+// profile: any endpoint on another chain fails, and a strict majority of the
+// read endpoints must answer (one that does not is checked before its first
+// use). No error it returns, now or later, contains a URL.
+func Dial(ctx context.Context, e Endpoints, p *profile.Profile) (*Client, error) {
+	if len(e.Reads) == 0 {
+		return nil, errors.New("rpc: no endpoint")
 	}
-	if id.Uint64() != p.ChainID {
-		rc.Close()
-		return nil, fmt.Errorf("rpc: chain id %s, profile %s expects %d", id, p.Name, p.ChainID)
+	c := &Client{quorum: len(e.Reads)/2 + 1, chainID: new(big.Int).SetUint64(p.ChainID), profile: p.Name, depth: p.Follower.PinDepth,
+		maxLag: p.Keeper.MaxHeadLag.Duration, multicall: p.Multicall, maxCalls: p.MulticallMaxCalls,
+		health: Health{Dissent: map[string]string{}, Failed: map[string]int{}}}
+	for i, u := range e.Reads {
+		if slices.Index(e.Reads, u) != i {
+			c.Close()
+			return nil, fmt.Errorf("rpc: read endpoint %d repeats endpoint %d", i, slices.Index(e.Reads, u))
+		}
+		ep, err := dial(ctx, u, fmt.Sprintf("rpc%d", i))
+		if err != nil {
+			c.Close()
+			return nil, err
+		}
+		c.reads = append(c.reads, ep)
 	}
-	c.chainID = id
+	c.logs = c.reads[0]
+	if i := slices.Index(e.Reads, e.Logs); e.Logs != "" && i >= 0 {
+		c.logs = c.reads[i]
+	} else if e.Logs != "" {
+		ep, err := dial(ctx, e.Logs, "rpclogs")
+		if err != nil {
+			c.Close()
+			return nil, err
+		}
+		c.logs = ep
+	}
+	all := c.reads
+	if !slices.Contains(all, c.logs) {
+		all = append(slices.Clone(all), c.logs)
+	}
+	errs := make([]error, len(all))
+	var wg sync.WaitGroup
+	for i, ep := range all {
+		wg.Go(func() { errs[i] = ep.check(ctx, c.chainID, c.profile) })
+	}
+	wg.Wait()
+	ok := 0
+	for i, err := range errs {
+		if errors.Is(err, errWrongChain) {
+			c.Close()
+			return nil, err
+		}
+		if err == nil && i < len(c.reads) {
+			ok++
+		}
+	}
+	if ok < c.quorum {
+		c.Close()
+		return nil, fmt.Errorf("rpc: %d of %d read endpoints answered, %d needed: %w", ok, len(c.reads), c.quorum, errors.Join(errs...))
+	}
 	return c, nil
 }
 
-// Close closes the connection.
-func (c *Client) Close() { c.rpc.Close() }
+// Close closes the connections.
+func (c *Client) Close() {
+	for _, ep := range c.reads {
+		ep.rpc.Close()
+	}
+	if c.logs != nil && !slices.Contains(c.reads, c.logs) {
+		c.logs.rpc.Close()
+	}
+}
 
 // ChainID is the checked chain ID.
 func (c *Client) ChainID() *big.Int { return new(big.Int).Set(c.chainID) }
+
+// Quorum reports the read endpoint count and the agreement a read needs.
+func (c *Client) Quorum() (endpoints, needed int) { return len(c.reads), c.quorum }
+
+// primary sends transactions and answers node-local queries.
+func (c *Client) primary() *rpc.Client { return c.reads[0].rpc }
 
 // header is the part of a block the keeper uses, with the hash as the node
 // reports it (not recomputed).
@@ -93,52 +171,106 @@ func (h header) block() issuer.Block {
 // ErrNoBlock is a block the node does not have.
 var ErrNoBlock = errors.New("block not found")
 
-func (c *Client) header(ctx context.Context, tag string) (header, error) {
+// getHeader reads a block header by tag (number or "latest") or hash.
+func getHeader(ctx context.Context, rc *rpc.Client, method string, arg any) (header, error) {
 	var h *header
-	if err := c.rpc.CallContext(ctx, &h, "eth_getBlockByNumber", tag, false); err != nil {
-		return header{}, fmt.Errorf("rpc: block %s: %w", tag, err)
+	if err := rc.CallContext(ctx, &h, method, arg, false); err != nil {
+		return header{}, fmt.Errorf("rpc: block %v: %w", arg, err)
 	}
 	if h == nil {
-		return header{}, fmt.Errorf("rpc: block %s: %w", tag, ErrNoBlock)
+		return header{}, fmt.Errorf("rpc: block %v: %w", arg, ErrNoBlock)
 	}
 	return *h, nil
 }
 
-// Head returns the latest block.
-func (c *Client) Head(ctx context.Context) (issuer.Block, error) {
-	h, err := c.header(ctx, "latest")
+func headerKey(h header) string { return h.Hash.Hex() + fmt.Sprint(uint64(h.Number), uint64(h.Time)) }
+
+// voteHeader reads a header by quorum.
+func (c *Client) voteHeader(ctx context.Context, method string, arg any) (issuer.Block, error) {
+	h, err := vote(ctx, c, method, headerKey, func(ctx context.Context, rc *rpc.Client) (header, error) {
+		return getHeader(ctx, rc, method, arg)
+	})
 	return h.block(), err
+}
+
+// headNumber is the highest block a strict majority of the read endpoints
+// has reached.
+func (c *Client) headNumber(ctx context.Context) (uint64, error) {
+	if len(c.reads) == 1 {
+		h, err := getHeader(ctx, c.primary(), "eth_getBlockByNumber", "latest")
+		return uint64(h.Number), err
+	}
+	nums := make([]uint64, len(c.reads))
+	errs := make([]error, len(c.reads))
+	var wg sync.WaitGroup
+	for i, ep := range c.reads {
+		wg.Go(func() {
+			if errs[i] = ep.check(ctx, c.chainID, c.profile); errs[i] != nil {
+				return
+			}
+			var n hexutil.Uint64
+			errs[i] = ep.rpc.CallContext(ctx, &n, "eth_blockNumber")
+			nums[i] = uint64(n)
+		})
+	}
+	wg.Wait()
+	var got []uint64
+	for i, err := range errs {
+		if err == nil {
+			got = append(got, nums[i])
+		}
+	}
+	if len(got) < c.quorum {
+		return 0, fmt.Errorf("rpc: eth_blockNumber: %w: %d of %d endpoints answered, %d needed: %w", ErrNoQuorum, len(got), len(c.reads), c.quorum, errors.Join(errs...))
+	}
+	slices.Sort(got)
+	return got[len(got)-c.quorum], nil
+}
+
+// Head returns the latest block a strict majority of the read endpoints has.
+func (c *Client) Head(ctx context.Context) (issuer.Block, error) {
+	if len(c.reads) == 1 {
+		h, err := getHeader(ctx, c.primary(), "eth_getBlockByNumber", "latest")
+		return h.block(), err
+	}
+	n, err := c.headNumber(ctx)
+	if err != nil {
+		return issuer.Block{}, err
+	}
+	return c.BlockAt(ctx, n)
 }
 
 // BlockAt returns block n.
 func (c *Client) BlockAt(ctx context.Context, n uint64) (issuer.Block, error) {
-	h, err := c.header(ctx, hexutil.EncodeUint64(n))
-	return h.block(), err
+	return c.voteHeader(ctx, "eth_getBlockByNumber", hexutil.EncodeUint64(n))
 }
 
 // BlockByHash returns the block with hash h.
 func (c *Client) BlockByHash(ctx context.Context, h common.Hash) (issuer.Block, error) {
-	var hd *header
-	if err := c.rpc.CallContext(ctx, &hd, "eth_getBlockByHash", h, false); err != nil {
-		return issuer.Block{}, fmt.Errorf("rpc: block %s: %w", h.Hex(), err)
-	}
-	if hd == nil {
-		return issuer.Block{}, fmt.Errorf("rpc: block %s: %w", h.Hex(), ErrNoBlock)
-	}
-	return hd.block(), nil
+	return c.voteHeader(ctx, "eth_getBlockByHash", h)
 }
 
-// Safe returns the newest block the keeper treats as settled: head minus the
-// profile's pin depth.
+// LogsBlockAt is block n as the log endpoint reports it.
+func (c *Client) LogsBlockAt(ctx context.Context, n uint64) (issuer.Block, error) {
+	if err := c.logs.check(ctx, c.chainID, c.profile); err != nil {
+		return issuer.Block{}, err
+	}
+	h, err := getHeader(ctx, c.logs.rpc, "eth_getBlockByNumber", hexutil.EncodeUint64(n))
+	return h.block(), err
+}
+
+// SharedLogs reports that the log endpoint is the only read endpoint (no
+// second provider to cross-check the scan against).
+func (c *Client) SharedLogs() bool { return len(c.reads) == 1 && c.logs == c.reads[0] }
+
+// Safe returns the newest block the keeper treats as settled: the majority
+// head minus the profile's pin depth, a block every agreeing endpoint has.
 func (c *Client) Safe(ctx context.Context) (issuer.Block, error) {
-	head, err := c.Head(ctx)
+	n, err := c.headNumber(ctx)
 	if err != nil {
 		return issuer.Block{}, err
 	}
-	if head.Number < c.depth {
-		return c.BlockAt(ctx, 0)
-	}
-	return c.BlockAt(ctx, head.Number-c.depth)
+	return c.BlockAt(ctx, n-min(n, c.depth))
 }
 
 // Pin returns the block every read of a cycle is made at (head minus the pin
@@ -160,35 +292,43 @@ func at(h common.Hash) map[string]any {
 	return map[string]any{"blockHash": h, "requireCanonical": true}
 }
 
+func bytesKey(b hexutil.Bytes) string { return b.String() }
+
 // CallAt runs eth_call at the block with hash h. A revert is a *RevertError.
 func (c *Client) CallAt(ctx context.Context, msg ethereum.CallMsg, h common.Hash) ([]byte, error) {
 	arg := map[string]any{"to": msg.To, "data": hexutil.Bytes(msg.Data)}
 	if msg.From != (common.Address{}) {
 		arg["from"] = msg.From
 	}
-	var out hexutil.Bytes
-	if err := c.rpc.CallContext(ctx, &out, "eth_call", arg, at(h)); err != nil {
-		if rev := revertOf(err); rev != nil {
-			return nil, rev
+	return vote(ctx, c, "eth_call", bytesKey, func(ctx context.Context, rc *rpc.Client) (hexutil.Bytes, error) {
+		var out hexutil.Bytes
+		if err := rc.CallContext(ctx, &out, "eth_call", arg, at(h)); err != nil {
+			if rev := revertOf(err); rev != nil {
+				return nil, rev
+			}
+			return nil, fmt.Errorf("rpc: eth_call: %w", err)
 		}
-		return nil, fmt.Errorf("rpc: eth_call: %w", err)
-	}
-	return out, nil
+		return out, nil
+	})
 }
 
 // BalanceAt is addr's balance at the block with hash h.
 func (c *Client) BalanceAt(ctx context.Context, addr common.Address, h common.Hash) (*big.Int, error) {
-	var v hexutil.Big
-	if err := c.rpc.CallContext(ctx, &v, "eth_getBalance", addr, at(h)); err != nil {
-		return nil, fmt.Errorf("rpc: balance: %w", err)
-	}
-	return (*big.Int)(&v), nil
+	v, err := vote(ctx, c, "eth_getBalance", func(v *big.Int) string { return v.String() }, func(ctx context.Context, rc *rpc.Client) (*big.Int, error) {
+		var v hexutil.Big
+		if err := rc.CallContext(ctx, &v, "eth_getBalance", addr, at(h)); err != nil {
+			return nil, fmt.Errorf("rpc: balance: %w", err)
+		}
+		return (*big.Int)(&v), nil
+	})
+	return v, err
 }
 
-// NonceAt is addr's nonce at a block tag ("latest", "pending").
+// NonceAt is addr's nonce at a block tag ("latest", "pending") on the
+// primary endpoint (node-local).
 func (c *Client) NonceAt(ctx context.Context, addr common.Address, tag string) (uint64, error) {
 	var v hexutil.Uint64
-	if err := c.rpc.CallContext(ctx, &v, "eth_getTransactionCount", addr, tag); err != nil {
+	if err := c.primary().CallContext(ctx, &v, "eth_getTransactionCount", addr, tag); err != nil {
 		return 0, fmt.Errorf("rpc: nonce (%s): %w", tag, err)
 	}
 	return uint64(v), nil
@@ -196,32 +336,62 @@ func (c *Client) NonceAt(ctx context.Context, addr common.Address, tag string) (
 
 // CodeAt is the code at addr at the block with hash h.
 func (c *Client) CodeAt(ctx context.Context, addr common.Address, h common.Hash) ([]byte, error) {
-	var v hexutil.Bytes
-	if err := c.rpc.CallContext(ctx, &v, "eth_getCode", addr, at(h)); err != nil {
-		return nil, fmt.Errorf("rpc: code: %w", err)
-	}
-	return v, nil
+	return vote(ctx, c, "eth_getCode", bytesKey, func(ctx context.Context, rc *rpc.Client) (hexutil.Bytes, error) {
+		var v hexutil.Bytes
+		if err := rc.CallContext(ctx, &v, "eth_getCode", addr, at(h)); err != nil {
+			return nil, fmt.Errorf("rpc: code: %w", err)
+		}
+		return v, nil
+	})
 }
 
 // StorageAt is the storage word at slot of addr at the block with hash h.
 func (c *Client) StorageAt(ctx context.Context, addr common.Address, slot, h common.Hash) (common.Hash, error) {
-	var v hexutil.Bytes
-	if err := c.rpc.CallContext(ctx, &v, "eth_getStorageAt", addr, slot, at(h)); err != nil {
-		return common.Hash{}, fmt.Errorf("rpc: storage: %w", err)
-	}
-	if len(v) > 32 {
-		return common.Hash{}, fmt.Errorf("rpc: storage: %d bytes", len(v))
-	}
-	return common.BytesToHash(v), nil
+	return vote(ctx, c, "eth_getStorageAt", common.Hash.Hex, func(ctx context.Context, rc *rpc.Client) (common.Hash, error) {
+		var v hexutil.Bytes
+		if err := rc.CallContext(ctx, &v, "eth_getStorageAt", addr, slot, at(h)); err != nil {
+			return common.Hash{}, fmt.Errorf("rpc: storage: %w", err)
+		}
+		if len(v) > 32 {
+			return common.Hash{}, fmt.Errorf("rpc: storage: %d bytes", len(v))
+		}
+		return common.BytesToHash(v), nil
+	})
 }
 
-// Logs runs eth_getLogs over [from, to].
+// receiptKey is what the keeper uses of a receipt.
+func receiptKey(r *types.Receipt) string {
+	if r == nil {
+		return notFound
+	}
+	k := fmt.Sprint(r.Status, r.BlockHash.Hex(), r.BlockNumber, r.GasUsed, r.TxHash.Hex())
+	for _, l := range r.Logs {
+		k += fmt.Sprint(l.Address.Hex(), l.Topics, hexutil.Bytes(l.Data), l.Index)
+	}
+	return k
+}
+
+// Receipt is the receipt of tx (nil, nil: not mined yet), by quorum.
+func (c *Client) Receipt(ctx context.Context, tx common.Hash) (*types.Receipt, error) {
+	return vote(ctx, c, "eth_getTransactionReceipt", receiptKey, func(ctx context.Context, rc *rpc.Client) (*types.Receipt, error) {
+		var r *types.Receipt
+		if err := rc.CallContext(ctx, &r, "eth_getTransactionReceipt", tx); err != nil {
+			return nil, fmt.Errorf("rpc: receipt: %w", err)
+		}
+		return r, nil
+	})
+}
+
+// Logs runs eth_getLogs over [from, to] on the log endpoint.
 func (c *Client) Logs(ctx context.Context, from, to uint64, addrs []common.Address, topics []common.Hash) ([]types.Log, error) {
+	if err := c.logs.check(ctx, c.chainID, c.profile); err != nil {
+		return nil, err
+	}
 	q := ethereum.FilterQuery{FromBlock: new(big.Int).SetUint64(from), ToBlock: new(big.Int).SetUint64(to), Addresses: addrs}
 	if len(topics) > 0 {
 		q.Topics = [][]common.Hash{topics}
 	}
-	logs, err := c.eth.FilterLogs(ctx, q)
+	logs, err := ethclient.NewClient(c.logs.rpc).FilterLogs(ctx, q)
 	if err != nil {
 		return nil, fmt.Errorf("rpc: logs [%d,%d]: %w", from, to, err)
 	}

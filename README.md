@@ -58,7 +58,8 @@ Only endpoints and secrets; everything else is in the profile. Secrets are unset
 | Variable | |
 |---|---|
 | `POPPIE_PROFILE` | embedded profile name (`arbitrum-c`) |
-| `POPPIE_RPC_URL` | Arbitrum RPC (one endpoint; secret: carries the API key) |
+| `POPPIE_RPC_URLS` | Arbitrum read endpoints, comma separated (the read quorum, K-71; secrets: may carry API keys); the first also sends transactions. `POPPIE_RPC_URL` is the one-endpoint form (set one of the two) |
+| `POPPIE_LOG_RPC_URL` | `eth_getLogs` endpoint (K-72), default the first read endpoint |
 | `POPPIE_STATE_DIR` | state directory for the file store, default `/data` |
 | `GOOGLE_APPLICATION_CREDENTIALS` | service-account key for the GCS state store |
 | `KEEPER_PRIVATE_KEY` or `POPPIE_KMS_KEY_NAME` | signer: local key (deployed) or a GCP KMS key version |
@@ -123,7 +124,7 @@ of these is missing; `poppie config validate --tier production` prints the list:
 
 - a KMS signer (not a local key);
 - the stock gate on with a second price source (D11: Alpaca credentials);
-- two or more RPCs with a quorum (not implemented);
+- two or more read RPCs (`POPPIE_RPC_URLS`, K-71);
 - a shared state store (`state.store` `gcs`, K-51);
 - a Discord webhook;
 - Data Streams DON signature verification (K-14; on unless the profile sets `data_streams.unverified_reports`,
@@ -139,6 +140,20 @@ disagreement pages at once (`second_source_disagrees`), and a failed request ski
 ET and so covers neither extended session nor overnight. With the gate on and no Alpaca credentials every cycle
 fails with `no_second_sources` (page) and the third trips the halt latch; the keeper never falls back to the gate
 off. `"stock_gate": "off"` (test tier only) prices every session on Data Streams alone and is listed at startup.
+
+Chain reads (K-71..K-73): every pinned read (`eth_call`, multicall, balance, code, storage by EIP-1898 block hash)
+and every receipt goes to all read endpoints and needs a strict majority of identical answers (three endpoints
+survive one outage; two need both). The pinned block is the highest block a majority has reached minus
+`follower.pin_depth`, at the hash the majority serves. An endpoint that answers differently from the majority is
+logged and pages `rpc_dissent` once per cycle; a read with no majority fails the cycle `rpc_no_quorum` (counts
+toward the halt latch). Every endpoint's chain ID is checked at start (one on another chain refuses to start; a
+majority must answer). Transactions, nonces, gas estimates and the base fee use the first endpoint only. The log
+scan runs on one endpoint (`POPPIE_LOG_RPC_URL`); after each range it must report the range end's hash the read
+quorum agreed on, otherwise the cursor stays, `rpc_log_mismatch` pages and every name is held
+(`reality_registry_incomplete`). `make smoke-rpc` probes free endpoints (2026-12-21: arb1, publicnode, drpc and
+Alchemy free all serve pinned reads by hash; only arb1 serves wide `eth_getLogs`, 100k blocks for the keeper's
+filter and 1M for a single address and topic; publicnode allows at most 10 addresses, drpc free 100 blocks,
+Alchemy free 10 blocks).
 
 Data Streams reports are verified off-chain (K-14, POP-123): each signature is recovered over
 keccak256(keccak256(reportBlob) || reportContext) and a report needs exactly f+1 signatures by distinct signers of

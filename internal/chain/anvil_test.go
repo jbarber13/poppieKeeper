@@ -17,6 +17,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/ethclient"
 	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/gfx-labs/ghost/abi"
 	"github.com/holiman/uint256"
@@ -99,7 +100,7 @@ func startNode(t *testing.T) *node {
 	p.Sender.MaxFeePerGasWei = profile.Wei{Int: big.NewInt(100e9)}
 	p.Sender.ConfirmTimeout.Duration = 5 * time.Second
 	n.p = p
-	n.c, err = Dial(ctx, url, p)
+	n.c, err = Dial(ctx, Endpoints{Reads: []string{url}}, p)
 	require.NoError(t, err)
 	t.Cleanup(n.c.Close)
 	n.o = NewOracle(n.c, p)
@@ -410,7 +411,7 @@ func TestAnvilResendAfterReceiptTimeout(t *testing.T) {
 	require.Greater(t, time.Since(start), 300*time.Millisecond, "the first wait timed out")
 	require.Equal(t, []common.Address{assetA}, r.Priced)
 	require.EqualValues(t, 1, s.Nonce())
-	tx, _, err := n.c.eth.TransactionByHash(n.ctx, r.Hash)
+	tx, _, err := ethclient.NewClient(n.c.primary()).TransactionByHash(n.ctx, r.Hash)
 	require.NoError(t, err)
 	require.EqualValues(t, 0, tx.Nonce())
 }

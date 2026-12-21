@@ -50,6 +50,11 @@ var newClasses = map[string]Class{
 	// K-14: a tampered report, or one whose DON cannot be read, is never a
 	// quiet skip.
 	"report_unverified": Page,
+	// K-71/K-72: the read quorum and the log scan cross-check.
+	"rpc_no_quorum": Page, "rpc_dissent": Page, "rpc_log_mismatch": Page,
+	// POP-99: a registry update changing a listed name's action pages; an
+	// unlisted token's is logged.
+	"reality_action_changed": Page, "reality_action_changed_unlisted": Info,
 }
 
 func TestNewCodesHaveTheirClass(t *testing.T) {

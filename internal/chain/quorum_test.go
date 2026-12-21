@@ -1,0 +1,215 @@
+package chain
+
+import (
+	"context"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/ethereum/go-ethereum"
+	"github.com/ethereum/go-ethereum/common"
+	"github.com/stretchr/testify/require"
+
+	"github.com/oku-trade/poppie/internal/profile"
+	"github.com/oku-trade/poppie/internal/state"
+)
+
+// quorumOf dials a read quorum over nodes (and logs, when set) with pin
+// depth 10.
+func quorumOf(t *testing.T, logs *fakeNode, nodes ...*fakeNode) (*Client, *profile.Profile, error) {
+	t.Helper()
+	p, err := profile.Load("arbitrum-c")
+	require.NoError(t, err)
+	p.Follower.PinDepth = 10
+	serve := func(f *fakeNode) string {
+		if f.chainID == 0 {
+			f.chainID = p.ChainID
+		}
+		f.stable = true
+		srv := httptest.NewServer(f)
+		t.Cleanup(srv.Close)
+		return srv.URL + "/v2/" + secretKey
+	}
+	var e Endpoints
+	for _, f := range nodes {
+		e.Reads = append(e.Reads, serve(f))
+	}
+	if logs != nil {
+		e.Logs = serve(logs)
+	}
+	c, err := Dial(context.Background(), e, p)
+	if err == nil {
+		t.Cleanup(c.Close)
+	}
+	return c, p, err
+}
+
+func mustQuorum(t *testing.T, nodes ...*fakeNode) *Client {
+	t.Helper()
+	c, _, err := quorumOf(t, nil, nodes...)
+	require.NoError(t, err)
+	return c
+}
+
+var oracleAddr = common.HexToAddress("0x0aac1e")
+
+func callAt(c *Client) ([]byte, error) {
+	return c.CallAt(context.Background(), ethereum.CallMsg{To: &oracleAddr, Data: []byte{1}}, blockHash(5))
+}
+
+// Two honest endpoints outvote a third that lies; the liar is dissent.
+func TestQuorumMajorityOutvotesLiar(t *testing.T) {
+	c := mustQuorum(t, &fakeNode{head: 100, call: "0x01"}, &fakeNode{head: 100, call: "0x01"}, &fakeNode{head: 100, call: "0x02"})
+	out, err := callAt(c)
+	require.NoError(t, err)
+	require.Equal(t, []byte{1}, out)
+	h := c.TakeHealth()
+	require.Equal(t, map[string]string{"rpc2": "eth_call: answer differs from 2 of 3 endpoints"}, h.Dissent)
+	require.Empty(t, h.Failed)
+	require.Empty(t, c.TakeHealth().Dissent, "taken once")
+
+	// A revert votes like a value: a majority revert is the answer.
+	c = mustQuorum(t, &fakeNode{head: 100, revert: "0x08c379a0"}, &fakeNode{head: 100, revert: "0x08c379a0"}, &fakeNode{head: 100, call: "0x01"})
+	_, err = callAt(c)
+	var rev *RevertError
+	require.ErrorAs(t, err, &rev)
+	require.Contains(t, c.TakeHealth().Dissent, "rpc2")
+}
+
+// One endpoint of three down: reads still have a quorum of two, the
+// failures are counted and nothing is dissent.
+func TestQuorumSurvivesOneDown(t *testing.T) {
+	down := &fakeNode{head: 100, call: "0x01"}
+	c := mustQuorum(t, &fakeNode{head: 100, call: "0x01"}, &fakeNode{head: 100, call: "0x01"}, down)
+	down.mu.Lock()
+	down.down = true
+	down.mu.Unlock()
+	out, err := callAt(c)
+	require.NoError(t, err)
+	require.Equal(t, []byte{1}, out)
+	safe, err := c.Safe(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, uint64(90), safe.Number)
+	h := c.TakeHealth()
+	require.Empty(t, h.Dissent)
+	require.Equal(t, map[string]int{"rpc2": 2}, h.Failed, "the call and the pinned header; the head poll is not a vote")
+
+	// Two endpoints need both: one down is no quorum.
+	two := mustQuorum(t, &fakeNode{head: 100, call: "0x01"}, down)
+	_, err = callAt(two)
+	require.ErrorIs(t, err, ErrNoQuorum)
+}
+
+// Three different answers: no quorum, the read fails as such and its text
+// names neither URL nor key.
+func TestQuorumTwoOfThreeDisagree(t *testing.T) {
+	c := mustQuorum(t, &fakeNode{head: 100, call: "0x01"}, &fakeNode{head: 100, call: "0x02"}, &fakeNode{head: 100, call: "0x03"})
+	_, err := callAt(c)
+	require.ErrorIs(t, err, ErrNoQuorum)
+	require.EqualError(t, err, "rpc: eth_call: no quorum: at most 1 of 3 endpoints agree, 2 needed (errors: )")
+	require.Empty(t, c.TakeHealth().Dissent, "no majority to dissent from: the failure is the page")
+}
+
+// Every endpoint's chain ID is checked at start; one on another chain fails
+// even with a healthy majority. A duplicated endpoint is refused (it would
+// count twice).
+func TestQuorumStartChecks(t *testing.T) {
+	_, _, err := quorumOf(t, nil, &fakeNode{head: 1}, &fakeNode{head: 1, chainID: 1}, &fakeNode{head: 1})
+	require.EqualError(t, err, "rpc: rpc1: wrong chain: chain id 1, profile arbitrum-c expects 42161")
+	_, _, err = quorumOf(t, &fakeNode{head: 1, chainID: 10}, &fakeNode{head: 1}, &fakeNode{head: 1})
+	require.EqualError(t, err, "rpc: rpclogs: wrong chain: chain id 10, profile arbitrum-c expects 42161")
+
+	p, err := profile.Load("arbitrum-c")
+	require.NoError(t, err)
+	_, err = Dial(context.Background(), Endpoints{Reads: []string{"https://a.invalid/k", "https://b.invalid/k", "https://a.invalid/k"}}, p)
+	require.EqualError(t, err, "rpc: read endpoint 2 repeats endpoint 0")
+	_, err = Dial(context.Background(), Endpoints{}, p)
+	require.EqualError(t, err, "rpc: no endpoint")
+
+	// A majority must answer at start; a minority that is unreachable is
+	// checked before its first use.
+	dead := httptest.NewServer(&fakeNode{})
+	deadURL := dead.URL + "/v2/" + secretKey
+	dead.Close()
+	f1, f2 := &fakeNode{head: 1, chainID: p.ChainID}, &fakeNode{head: 1, chainID: p.ChainID}
+	s1, s2 := httptest.NewServer(f1), httptest.NewServer(f2)
+	defer s1.Close()
+	defer s2.Close()
+	c, err := Dial(context.Background(), Endpoints{Reads: []string{s1.URL, s2.URL, deadURL}}, p)
+	require.NoError(t, err)
+	c.Close()
+	_, err = Dial(context.Background(), Endpoints{Reads: []string{s1.URL, deadURL, deadURL + "x"}}, p)
+	require.ErrorContains(t, err, "rpc: 1 of 3 read endpoints answered, 2 needed")
+	require.NotContains(t, err.Error(), secretKey)
+}
+
+// The pin is the majority head minus the pin depth, at the hash the
+// agreeing endpoints serve: a lagging endpoint that lacks the block is not
+// dissent, one on another fork is.
+func TestQuorumPin(t *testing.T) {
+	c := mustQuorum(t, &fakeNode{head: 50}, &fakeNode{head: 110}, &fakeNode{head: 120})
+	safe, err := c.Safe(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, uint64(100), safe.Number, "second highest head (110) minus 10")
+	require.Equal(t, blockHash(100), safe.Hash)
+	require.Empty(t, c.TakeHealth().Dissent, "the lagging node has no block 100: not dissent")
+
+	c = mustQuorum(t, &fakeNode{head: 120}, &fakeNode{head: 120, salt: "fork"}, &fakeNode{head: 120})
+	head, err := c.Head(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, blockHash(120), head.Hash)
+	require.Contains(t, c.TakeHealth().Dissent, "rpc1")
+
+	c = mustQuorum(t, &fakeNode{head: 120}, &fakeNode{head: 120, salt: "a"}, &fakeNode{head: 120, salt: "b"})
+	_, err = c.Safe(context.Background())
+	require.ErrorIs(t, err, ErrNoQuorum)
+}
+
+// Receipts by quorum: one not yet mined on a lagging endpoint is not dissent.
+func TestQuorumReceipt(t *testing.T) {
+	tx := common.Hash{0xaa}
+	r := map[string]any{"transactionHash": tx, "blockHash": blockHash(9), "blockNumber": "0x9", "status": "0x1", "gasUsed": "0x5208",
+		"cumulativeGasUsed": "0x5208", "logs": []any{}, "logsBloom": "0x" + zeros(512), "transactionIndex": "0x0",
+		"contractAddress": nil, "effectiveGasPrice": "0x1", "type": "0x2", "from": common.Address{1}, "to": common.Address{2}}
+	c := mustQuorum(t, &fakeNode{head: 10, receipt: r}, &fakeNode{head: 10, receipt: r}, &fakeNode{head: 10})
+	got, err := c.Receipt(context.Background(), tx)
+	require.NoError(t, err)
+	require.Equal(t, blockHash(9), got.BlockHash)
+	require.Empty(t, c.TakeHealth().Dissent)
+
+	c = mustQuorum(t, &fakeNode{head: 10, receipt: r}, &fakeNode{head: 10}, &fakeNode{head: 10})
+	got, err = c.Receipt(context.Background(), tx)
+	require.NoError(t, err)
+	require.Nil(t, got, "a majority has not seen it yet")
+}
+
+func zeros(n int) string {
+	b := make([]byte, n)
+	for i := range b {
+		b[i] = '0'
+	}
+	return string(b)
+}
+
+// K-72: the log endpoint must hold the block the read quorum agreed on as
+// the range end; otherwise the poll fails with ErrLogMismatch and the
+// cursor does not move.
+func TestFollowerCrossChecksLogEndpoint(t *testing.T) {
+	logs := &fakeNode{head: 100, salt: "other"}
+	c, p, err := quorumOf(t, logs, &fakeNode{head: 100}, &fakeNode{head: 100}, &fakeNode{head: 100})
+	require.NoError(t, err)
+	p.Follower.StartBlock = 1
+	fl := NewFollower(c, p)
+	_, _, err = fl.step(context.Background(), state.Cursor{})
+	require.ErrorIs(t, err, ErrLogMismatch)
+	require.EqualError(t, err, "log endpoint disagrees with the read quorum: block 90 is "+logs.hash(90).Hex()+" on the log endpoint, "+blockHash(90).Hex()+" by the read quorum")
+
+	logs.mu.Lock()
+	logs.salt = ""
+	logs.mu.Unlock()
+	b, _, err := fl.step(context.Background(), state.Cursor{})
+	require.NoError(t, err)
+	require.Equal(t, blockHash(90), b.Block.Hash)
+	logs.mu.Lock()
+	defer logs.mu.Unlock()
+	require.NotEmpty(t, logs.ranges, "logs come from the log endpoint")
+}

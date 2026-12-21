@@ -74,6 +74,8 @@ var codes = map[string]Class{
 	"registry_action_executed_twice":   Page,
 	"reality_control_changed":          Page,
 	"reality_execution_window_changed": Page,
+	"reality_action_changed":           Page,
+	"reality_action_changed_unlisted":  Info,
 
 	// Run level.
 	"multiplier_bootstrapped":    Page,
@@ -91,6 +93,9 @@ var codes = map[string]Class{
 	"no_second_sources":          Page,
 	"stock_gate_off":             Info,
 	"rpc":                        Page,
+	"rpc_no_quorum":              Page,
+	"rpc_dissent":                Page,
+	"rpc_log_mismatch":           Page,
 	"state_conflict":             Page,
 	"state_save_failed":          Page,
 	"state_unavailable":          Page,

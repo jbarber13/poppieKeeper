@@ -172,7 +172,7 @@ func (x *Sender) sync(ctx context.Context) error {
 func (x *Sender) estimate(ctx context.Context, call Call) (uint64, error) {
 	var v hexutil.Uint64
 	arg := map[string]any{"from": x.signer.Address(), "to": call.To, "data": hexutil.Bytes(call.Data)}
-	if err := x.c.rpc.CallContext(ctx, &v, "eth_estimateGas", arg); err != nil {
+	if err := x.c.primary().CallContext(ctx, &v, "eth_estimateGas", arg); err != nil {
 		if rev := revertOf(err); rev != nil {
 			return 0, rev
 		}
@@ -184,7 +184,7 @@ func (x *Sender) estimate(ctx context.Context, call Call) (uint64, error) {
 // broadcast prices, signs and sends one transaction at nonce. With prev set,
 // it resends prev unless the recomputed fee is higher.
 func (x *Sender) broadcast(ctx context.Context, call Call, nonce, gas uint64, prev *types.Transaction) (*types.Transaction, error) {
-	h, err := x.c.header(ctx, "latest")
+	h, err := getHeader(ctx, x.c.primary(), "eth_getBlockByNumber", "latest")
 	if err != nil {
 		return nil, err
 	}
@@ -213,7 +213,7 @@ func (x *Sender) broadcast(ctx context.Context, call Call, nonce, gas uint64, pr
 		return nil, err
 	}
 	var hash common.Hash
-	if err := x.c.rpc.CallContext(ctx, &hash, "eth_sendRawTransaction", hexutil.Bytes(raw)); err != nil && !alreadyKnown(err) {
+	if err := x.c.primary().CallContext(ctx, &hash, "eth_sendRawTransaction", hexutil.Bytes(raw)); err != nil && !alreadyKnown(err) {
 		return nil, fmt.Errorf("rpc: send: %w", err)
 	}
 	return tx, nil
@@ -245,7 +245,7 @@ func (x *Sender) wait(ctx context.Context, sent []*types.Transaction) (*Receipt,
 // errors read as "not yet".
 func (x *Sender) receipt(ctx context.Context, sent []*types.Transaction) (*Receipt, error) {
 	for _, tx := range sent {
-		r, err := x.c.eth.TransactionReceipt(ctx, tx.Hash())
+		r, err := x.c.Receipt(ctx, tx.Hash())
 		if err != nil || r == nil {
 			continue
 		}

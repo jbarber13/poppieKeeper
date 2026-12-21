@@ -47,7 +47,7 @@ func serve(ctx context.Context, cfg *config.Config, p *profile.Profile) error {
 		return err
 	}
 	defer closeSigner()
-	client, err := chain.Dial(ctx, cfg.RPCURL, p)
+	client, err := chain.Dial(ctx, chain.Endpoints{Reads: cfg.RPCURLs, Logs: cfg.LogRPCURL}, p)
 	if err != nil {
 		return err
 	}

@@ -128,11 +128,12 @@ type Facts struct {
 	Verified bool
 	// SharedState: state lives in GCS, not on a local volume (K-51).
 	SharedState bool
+	// RPCs: read endpoints in the quorum (K-71).
+	RPCs int
 }
 
 // Gaps lists the guarantees this deployment runs without: the production
-// tier refuses to start with any, the test tier logs them. Quorum RPC is not
-// implemented, so production always has gaps.
+// tier refuses to start with any, the test tier logs them.
 func Gaps(f Facts) []string {
 	var g []string
 	if !f.KMS {
@@ -144,7 +145,9 @@ func Gaps(f Facts) []string {
 	case f.SecondSources < 1:
 		g = append(g, "second sources: none configured (ALPACA_KEY, ALPACA_SECRET); the stock gate is on, so every cycle fails no_second_sources")
 	}
-	g = append(g, "RPC: one endpoint, no quorum (multi-RPC quorum is not implemented)")
+	if f.RPCs < 2 {
+		g = append(g, "RPC: one read endpoint, no quorum (POPPIE_RPC_URLS with two or more endpoints, K-71)")
+	}
 	if !f.SharedState {
 		g = append(g, "state store: a local volume, not a shared store (state.store gcs, K-51)")
 	}

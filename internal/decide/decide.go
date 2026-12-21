@@ -52,6 +52,12 @@ const (
 	CodeCatchingUp = "follower_catching_up"
 	// CodeRPC is a run-level read that came back incomplete.
 	CodeRPC = "rpc"
+	// CodeRPCNoQuorum: no strict majority of the read endpoints agreed on a
+	// read (K-71); the cycle fails as an rpc error.
+	CodeRPCNoQuorum = "rpc_no_quorum"
+	// CodeRPCDissent: a read endpoint answered differently from the
+	// majority (paged once per cycle).
+	CodeRPCDissent = "rpc_dissent"
 )
 
 var one18 = uint256.NewInt(1_000_000_000_000_000_000)

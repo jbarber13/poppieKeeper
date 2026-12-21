@@ -21,6 +21,10 @@ const FollowInterval = 2 * time.Second
 // ErrReorg is returned by Run when the cursor block's hash changed.
 var ErrReorg = errors.New("reorg: cursor block hash changed")
 
+// ErrLogMismatch is a scan whose log endpoint disagrees with the read quorum
+// on the range end's hash (a failed poll: the cursor does not advance).
+var ErrLogMismatch = errors.New("log endpoint disagrees with the read quorum")
+
 // Batch is one step of the follower. A log batch covers blocks From..Block
 // (inclusive); Block carries the hash the next poll checks. Synced reports
 // that Block is the safe block: an idle poll sends an empty synced batch for
@@ -160,9 +164,16 @@ func (f *Follower) step(ctx context.Context, cur state.Cursor) (b *Batch, more b
 		}
 		return nil, false, err
 	}
-	// The range end must not have changed while the logs were read.
-	if again, err := f.c.BlockAt(ctx, to); err != nil || again.Hash != end.Hash {
+	// The range end must not have changed while the logs were read, and the
+	// log endpoint must hold the block the read quorum agreed on (K-72).
+	again, err := f.c.LogsBlockAt(ctx, to)
+	switch {
+	case err != nil:
 		return nil, true, err
+	case again.Hash != end.Hash && f.c.SharedLogs():
+		return nil, true, nil
+	case again.Hash != end.Hash:
+		return nil, false, fmt.Errorf("%w: block %d is %s on the log endpoint, %s by the read quorum", ErrLogMismatch, to, again.Hash.Hex(), end.Hash.Hex())
 	}
 	kept := logs[:0]
 	for _, l := range logs {

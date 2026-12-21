@@ -34,6 +34,24 @@ type fakeNode struct {
 	// eth_getBlockByHash calls.
 	logs   []map[string]any
 	byHash int
+	// Quorum tests: salt changes every block hash (a node on another
+	// fork); stable dates headers blockTime(n) instead of now, so nodes
+	// agree; call answers eth_call (revert: a revert with that data);
+	// receipt answers eth_getTransactionReceipt (nil: not mined); down
+	// fails every request but eth_chainId with HTTP 500.
+	salt    string
+	stable  bool
+	call    string
+	revert  string
+	receipt map[string]any
+	down    bool
+}
+
+func (f *fakeNode) hash(n uint64) common.Hash {
+	if f.salt == "" {
+		return blockHash(n)
+	}
+	return crypto.Keccak256Hash([]byte(f.salt + fmt.Sprint(n)))
 }
 
 // blockTime is the timestamp eth_getBlockByHash reports for block n.
@@ -51,6 +69,10 @@ func (f *fakeNode) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.lastPath = r.URL.Path
+	if f.down && req.Method != "eth_chainId" {
+		http.Error(w, "down", http.StatusInternalServerError)
+		return
+	}
 	var result any
 	var rerr map[string]any
 	switch req.Method {
@@ -68,13 +90,26 @@ func (f *fakeNode) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			result = nil
 			break
 		}
-		result = map[string]any{"number": hexutil.Uint64(n), "hash": blockHash(n), "timestamp": hexutil.Uint64(time.Now().Unix())}
+		ts := uint64(time.Now().Unix())
+		if f.stable {
+			ts = blockTime(n)
+		}
+		result = map[string]any{"number": hexutil.Uint64(n), "hash": f.hash(n), "timestamp": hexutil.Uint64(ts)}
+	case "eth_blockNumber":
+		result = hexutil.Uint64(f.head)
+	case "eth_call":
+		result = f.call
+		if f.revert != "" {
+			rerr = map[string]any{"code": 3, "message": "execution reverted", "data": f.revert}
+		}
+	case "eth_getTransactionReceipt":
+		result = f.receipt
 	case "eth_getBlockByHash":
 		f.byHash++
 		var h common.Hash
 		_ = json.Unmarshal(req.Params[0], &h)
 		for n := uint64(0); n <= f.head; n++ {
-			if blockHash(n) == h {
+			if f.hash(n) == h {
 				result = map[string]any{"number": hexutil.Uint64(n), "hash": h, "timestamp": hexutil.Uint64(blockTime(n))}
 			}
 		}
@@ -118,7 +153,7 @@ func fakeClient(t *testing.T, f *fakeNode, mut func(*profile.Profile)) (*Client,
 	if mut != nil {
 		mut(p)
 	}
-	c, err := Dial(context.Background(), srv.URL+"/v2/"+secretKey, p)
+	c, err := Dial(context.Background(), Endpoints{Reads: []string{srv.URL + "/v2/" + secretKey}}, p)
 	require.NoError(t, err)
 	t.Cleanup(c.Close)
 	return c, p
@@ -291,14 +326,14 @@ func TestClientErrorsNeverContainURL(t *testing.T) {
 	dead := httptest.NewServer(f)
 	deadURL := dead.URL
 	dead.Close()
-	_, err := Dial(context.Background(), deadURL+"/v2/"+secretKey, p)
+	_, err := Dial(context.Background(), Endpoints{Reads: []string{deadURL + "/v2/" + secretKey}}, p)
 	require.Error(t, err)
 	require.NotContains(t, err.Error(), secretKey)
 	require.NotContains(t, err.Error(), strings.TrimPrefix(deadURL, "http://"))
 
 	wrong := httptest.NewServer(&fakeNode{chainID: 1})
 	defer wrong.Close()
-	_, err = Dial(context.Background(), wrong.URL+"/v2/"+secretKey, p)
+	_, err = Dial(context.Background(), Endpoints{Reads: []string{wrong.URL + "/v2/" + secretKey}}, p)
 	require.ErrorContains(t, err, "chain id 1, profile arbitrum-c expects 42161")
 	require.NotContains(t, err.Error(), secretKey)
 
@@ -306,11 +341,11 @@ func TestClientErrorsNeverContainURL(t *testing.T) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 	}))
 	defer status.Close()
-	_, err = Dial(context.Background(), status.URL+"/v2/"+secretKey, p)
+	_, err = Dial(context.Background(), Endpoints{Reads: []string{status.URL + "/v2/" + secretKey}}, p)
 	require.Error(t, err)
 	require.NotContains(t, err.Error(), secretKey)
 	require.NotContains(t, err.Error(), strings.TrimPrefix(status.URL, "http://"))
 
-	_, err = Dial(context.Background(), "ws://example.invalid/"+secretKey, p)
+	_, err = Dial(context.Background(), Endpoints{Reads: []string{"ws://example.invalid/" + secretKey}}, p)
 	require.EqualError(t, err, "rpc: endpoint must be an http(s) URL")
 }

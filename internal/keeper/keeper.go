@@ -29,6 +29,7 @@ const (
 	CodeStateConflict  = "state_conflict"
 	CodeStateSaveFail  = "state_save_failed"
 	CodeReorg          = "reorg_detected"
+	CodeLogMismatch    = "rpc_log_mismatch"
 	CodePauseSent      = "emergency_pause_sent"
 	CodePauseFailed    = "emergency_pause_failed"
 	CodePauseRateLimit = "emergency_pause_rate_limited"
@@ -79,6 +80,7 @@ type Keeper struct {
 	block      issuer.Block // the last applied batch's block
 	pending    bool         // a push cycle waits for the follower
 	stopped    bool         // the follower stopped (reorg)
+	held       string       // why the last poll held issuer state (log endpoint mismatch)
 	followErrs int
 	pauses     []pauseReq
 	lastSave   time.Time
@@ -247,6 +249,11 @@ func (k *Keeper) Err() error { return k.fatal }
 func (k *Keeper) handleBatch(ctx context.Context, b chain.Batch) {
 	now := k.now()
 	switch {
+	case errors.Is(b.Err, chain.ErrLogMismatch):
+		// K-72: the scan is not trusted; the cursor stays and names hold.
+		k.synced, k.held = false, b.Err.Error()
+		k.route(alert.Alert{Code: CodeLogMismatch, Detail: b.Err.Error(), Subject: "follower"}, now)
+		return
 	case b.Err != nil:
 		k.followErrs++
 		k.log.Warn("log follower poll failed", "event", "follower_error", "error", b.Err.Error(), "streak", k.followErrs)
@@ -262,7 +269,7 @@ func (k *Keeper) handleBatch(ctx context.Context, b chain.Batch) {
 		k.save()
 		return
 	}
-	k.followErrs = 0
+	k.followErrs, k.held = 0, ""
 	changed := len(b.Logs) > 0
 	for _, al := range k.d.Issuers.Apply(k.st, b.Logs, b.Block) {
 		changed = true

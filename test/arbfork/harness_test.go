@@ -65,18 +65,20 @@ var basePrice = map[string]float64{
 }
 
 type harness struct {
-	t       *testing.T
-	ctx     context.Context
-	rpc     *rpc.Client // anvil, direct
-	eth     *ethclient.Client
-	proxy   *proxy // what the keeper talks to
-	client  *chain.Client
-	oracle  common.Address
-	seqFeed common.Address
-	kms     *kmsfake.Server // set with harnessOpts.kms
-	signer  chain.Signer
-	ds      *fakes.DataStreams
-	alpaca  *fakes.Alpaca
+	t     *testing.T
+	ctx   context.Context
+	rpc   *rpc.Client // anvil, direct
+	eth   *ethclient.Client
+	proxy *proxy // what the keeper talks to
+	// replicas: further read endpoints (harnessOpts.quorum)
+	replicas []*proxy
+	client   *chain.Client
+	oracle   common.Address
+	seqFeed  common.Address
+	kms      *kmsfake.Server // set with harnessOpts.kms
+	signer   chain.Signer
+	ds       *fakes.DataStreams
+	alpaca   *fakes.Alpaca
 	// noSource builds the keeper without a second source (no credentials).
 	noSource bool
 	assets   []profile.Asset
@@ -125,6 +127,9 @@ type harnessOpts struct {
 	// noSource builds the keeper without a second source, as with no
 	// ALPACA_KEY/ALPACA_SECRET.
 	noSource bool
+	// quorum reads through three endpoints (proxies to anvil); h.replicas
+	// are the second and third, which can be made to lie.
+	quorum bool
 }
 
 func newHarness(t *testing.T, assets []profile.Asset) *harness {
@@ -238,7 +243,12 @@ func newHarnessWith(t *testing.T, assets []profile.Asset, o harnessOpts) *harnes
 	// The keeper talks to anvil through a proxy that can intercept gas
 	// estimates, and has its own client for the harness's reads.
 	h.proxy = newProxy(t, anvilURL)
-	h.client, err = chain.Dial(ctx, h.proxy.URL, p)
+	reads := []string{h.proxy.URL}
+	if o.quorum {
+		h.replicas = []*proxy{newProxy(t, anvilURL), newProxy(t, anvilURL)}
+		reads = append(reads, h.replicas[0].URL, h.replicas[1].URL)
+	}
+	h.client, err = chain.Dial(ctx, chain.Endpoints{Reads: reads}, p)
 	require.NoError(t, err)
 	t.Cleanup(h.client.Close)
 
@@ -583,6 +593,7 @@ type proxy struct {
 	*httptest.Server
 	mu       sync.Mutex
 	estimate func(data []byte) error
+	lie      byte // non-zero: answer every eth_call with its last byte xor lie
 }
 
 func newProxy(t *testing.T, target string) *proxy {
@@ -624,9 +635,25 @@ func newProxy(t *testing.T, target string) *proxy {
 			return
 		}
 		defer resp.Body.Close()
+		out, err := io.ReadAll(resp.Body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		p.mu.Lock()
+		lie := p.lie
+		p.mu.Unlock()
+		var res struct {
+			ID     json.RawMessage `json:"id"`
+			Result hexutil.Bytes   `json:"result"`
+		}
+		if lie != 0 && req.Method == "eth_call" && json.Unmarshal(out, &res) == nil && len(res.Result) > 0 {
+			res.Result[len(res.Result)-1] ^= lie
+			out, _ = json.Marshal(map[string]any{"jsonrpc": "2.0", "id": res.ID, "result": res.Result})
+		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(resp.StatusCode)
-		_, _ = io.Copy(w, resp.Body)
+		_, _ = w.Write(out)
 	}))
 	t.Cleanup(p.Server.Close)
 	return p

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -19,6 +20,7 @@ import (
 	"github.com/oku-trade/poppie/internal/issuer"
 	"github.com/oku-trade/poppie/internal/profile"
 	"github.com/oku-trade/poppie/internal/quotes"
+	"github.com/oku-trade/poppie/internal/reality"
 	"github.com/oku-trade/poppie/internal/state"
 )
 
@@ -47,11 +49,14 @@ func (k *Keeper) Cycle(ctx context.Context) state.Run {
 		c.alerts, c.failure = out.Alerts, out.Failure
 	case !k.synced:
 		k.pending = true
-		why := fmt.Sprintf("log follower at block %d, not yet at the safe block: issuer state incomplete", k.block.Number)
-		for _, a := range k.p.Assets {
-			c.run.Skipped = append(c.run.Skipped, state.Skip{Label: a.Label, Code: decide.CodeCatchingUp, Reason: why})
+		code, why := decide.CodeCatchingUp, fmt.Sprintf("log follower at block %d, not yet at the safe block: issuer state incomplete", k.block.Number)
+		if k.held != "" {
+			code, why = reality.CodeRegistryIncomplete, "log scan not trusted: "+k.held
 		}
-		c.alerts = append(c.alerts, decide.Alert{Code: decide.CodeCatchingUp, Class: decide.ClassOf(decide.CodeCatchingUp), Detail: why})
+		for _, a := range k.p.Assets {
+			c.run.Skipped = append(c.run.Skipped, state.Skip{Label: a.Label, Code: code, Reason: why})
+		}
+		c.alerts = append(c.alerts, decide.Alert{Code: code, Class: decide.ClassOf(code), Detail: why})
 	default:
 		k.pending = false
 		k.push(ctx, c)
@@ -67,7 +72,11 @@ func (k *Keeper) push(ctx context.Context, c *cycle) {
 	snap, err := k.gather(cctx, b)
 	now := k.now()
 	if err != nil {
-		f := &decide.Failure{Code: decide.CodeRPC, Reason: fmt.Sprintf("reads at block %d: %v", b.Number, err)}
+		code := decide.CodeRPC
+		if errors.Is(err, chain.ErrNoQuorum) {
+			code = decide.CodeRPCNoQuorum
+		}
+		f := &decide.Failure{Code: code, Reason: fmt.Sprintf("reads at block %d: %v", b.Number, err)}
 		c.failure = f
 		c.alerts = append(c.alerts, decide.Alert{Code: f.Code, Class: decide.Page, Detail: f.Reason})
 		if k.st.RecordFailure(f.Code+": "+f.Reason, now, k.p.Keeper.HaltFailureStreak) {
@@ -205,6 +214,7 @@ func (k *Keeper) preempt(ctx context.Context) {
 // publishes.
 func (k *Keeper) finish(c *cycle, start time.Time) state.Run {
 	now := k.now()
+	k.quorumHealth(c)
 	var alerts []alert.Alert
 	for _, a := range c.alerts {
 		alerts = append(alerts, alert.Alert{Code: a.Code, Asset: a.Asset, Address: a.Address, Detail: a.Detail, Streak: a.Streak})
@@ -225,6 +235,25 @@ func (k *Keeper) finish(c *cycle, start time.Time) state.Run {
 		"skipped", len(c.run.Skipped), "txs", len(c.run.Txs), "failure", failureCode(c.failure), "duration", c.run.Duration)
 	k.save()
 	return c.run
+}
+
+// quorumHealth logs the read endpoints' failures since the last cycle and
+// pages their dissent once (K-71).
+func (k *Keeper) quorumHealth(c *cycle) {
+	h := k.d.Client.TakeHealth()
+	for _, name := range slices.Sorted(maps.Keys(h.Failed)) {
+		k.log.Warn("rpc endpoint failed requests", "event", "rpc_endpoint_failed", "endpoint", name, "failures", h.Failed[name])
+	}
+	if len(h.Dissent) == 0 {
+		return
+	}
+	names := slices.Sorted(maps.Keys(h.Dissent))
+	var parts []string
+	for _, n := range names {
+		parts = append(parts, n+": "+h.Dissent[n])
+	}
+	c.alerts = append(c.alerts, decide.Alert{Code: decide.CodeRPCDissent, Class: decide.ClassOf(decide.CodeRPCDissent),
+		Asset: strings.Join(names, ","), Detail: strings.Join(parts, "; ")})
 }
 
 func isCatchingUp(r state.Run) bool {

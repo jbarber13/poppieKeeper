@@ -2,7 +2,7 @@
 # liteUi reads http://poppie-arb-keeper.internal:8080/status on the private network.
 # Deploy from the repo root:
 #   fly deploy . -c deploy/fly.toml --dockerfile deploy/Dockerfile --build-arg VERSION=$(git describe --always --dirty)
-# Secrets (fly secrets set): POPPIE_RPC_URL, KEEPER_PRIVATE_KEY, STREAMS_USER_ID, STREAMS_SECRET, ALPACA_KEY, ALPACA_SECRET,
+# Secrets (fly secrets set): POPPIE_RPC_URLS (or POPPIE_RPC_URL), POPPIE_LOG_RPC_URL, KEEPER_PRIVATE_KEY, STREAMS_USER_ID, STREAMS_SECRET, ALPACA_KEY, ALPACA_SECRET,
 # POPPIE_DISCORD_WEBHOOK. Operator commands run in the machine (no shell in the image):
 #   fly ssh console -C "/poppie state hold --label rAAPL --operator NAME --reason WHY"
 app = "poppie-arb-keeper"

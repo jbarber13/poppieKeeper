@@ -33,7 +33,7 @@ const usage = `usage:
   poppie config validate [--tier production]
   poppie version
 
-Environment: POPPIE_PROFILE, POPPIE_RPC_URL, POPPIE_STATE_DIR (/data; file store),
+Environment: POPPIE_PROFILE, POPPIE_RPC_URLS (or POPPIE_RPC_URL), POPPIE_LOG_RPC_URL, POPPIE_STATE_DIR (/data; file store),
 GOOGLE_APPLICATION_CREDENTIALS (gcs store), KEEPER_PRIVATE_KEY or POPPIE_KMS_KEY_NAME,
 STREAMS_USER_ID, STREAMS_SECRET, ALPACA_KEY, ALPACA_SECRET, POPPIE_DISCORD_WEBHOOK, POPPIE_LISTEN (:8080),
 POPPIE_LOG_LEVEL (INFO).
@@ -120,7 +120,8 @@ func secondSources(cfg *config.Config, p *profile.Profile) []quotes.Source {
 
 func facts(cfg *config.Config, p *profile.Profile) keeper.Facts {
 	return keeper.Facts{KMS: cfg.KMSKeyName != "", GateOff: p.StockGate.Off, SecondSources: len(secondSources(cfg, p)),
-		Discord: cfg.Discord != "", Verified: !p.DataStreams.UnverifiedReports, SharedState: p.State.Store == profile.StoreGCS}
+		Discord: cfg.Discord != "", Verified: !p.DataStreams.UnverifiedReports, SharedState: p.State.Store == profile.StoreGCS,
+		RPCs: len(cfg.RPCURLs)}
 }
 
 func configCmd(args []string, cfg *config.Config, p *profile.Profile, out io.Writer) error {
