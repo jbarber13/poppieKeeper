@@ -23,7 +23,7 @@ func TestEmbeddedArbitrumC(t *testing.T) {
 	require.Equal(t, common.HexToAddress("0x9F9C71aDf39Fa22d588011e8f664A6Cefb7Cd3A2"), p.Oracle)
 	require.Equal(t, common.HexToAddress("0xf9E5aD9959547864bD490b849D5c312C243F3064"), p.ExpectedKeeper)
 	require.Equal(t, 30*time.Minute, p.Cadence.Duration)
-	require.Len(t, p.Assets, 83)
+	require.Len(t, p.Assets, 84)
 	raw, err := os.ReadFile("profiles/arbitrum-c.json")
 	require.NoError(t, err)
 	sum := sha256.Sum256(raw)

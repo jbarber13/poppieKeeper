@@ -101,6 +101,18 @@
       }
     },
     {
+      "label": "rABNB",
+      "symbol": "rABNB",
+      "ticker": "ABNB",
+      "address": "0xf6e17746aa392d659eb4d4ffdc5b86f2b02397a7",
+      "issuer": "reality",
+      "feeds": {
+        "reg": "0x000bea308b7c6dd6f1f3030ad924fe84f8c97bc62c00f11bc2be57f386e26648",
+        "ext": "0x000b2cc91fc953494e00c435a08a3c45a5be72e2fdb58a7a1d66595e392b8ece",
+        "on": "0x000b5f775d55fa0c29b0671568ffe8c75fbfa61af5d3a337bc37ebc41674a326"
+      }
+    },
+    {
       "label": "rADBE",
       "symbol": "rADBE",
       "ticker": "ADBE",
