@@ -76,10 +76,10 @@ func TestGaps(t *testing.T) {
 	all := Gaps(Facts{})
 	require.Len(t, all, 6)
 	require.Contains(t, all, "Data Streams: DON report signatures are not verified (data_streams.unverified_reports)")
-	best := Gaps(Facts{KMS: true, SecondSources: 2, Discord: true, Verified: true})
+	require.Contains(t, all, "state store: a local volume, not a shared store (state.store gcs, K-51)")
+	best := Gaps(Facts{KMS: true, SecondSources: 2, Discord: true, Verified: true, SharedState: true})
 	require.Equal(t, []string{
 		"RPC: one endpoint, no quorum (multi-RPC quorum is not implemented)",
-		"state store: a local volume, not a shared store (not implemented)",
 	}, best, "production never starts today")
 	relaxed := Relaxed(p, Facts{Discord: true, Verified: true})
 	require.Contains(t, relaxed, "stock gate off: D11 is not enforced, names are priced on Data Streams alone")

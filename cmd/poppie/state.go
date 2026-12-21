@@ -1,11 +1,14 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
 	"time"
+
+	"cloud.google.com/go/storage"
 
 	"github.com/oku-trade/poppie/internal/config"
 	"github.com/oku-trade/poppie/internal/profile"
@@ -22,11 +25,15 @@ var opArgs = map[string][]string{
 
 // stateCmd is `poppie state ...`. Mutations append to the operator log; the
 // running service applies them (it is the only writer of state.json).
-func stateCmd(args []string, cfg *config.Config, p *profile.Profile, out io.Writer) error {
+func stateCmd(ctx context.Context, args []string, cfg *config.Config, p *profile.Profile, out io.Writer) error {
 	if len(args) == 0 {
 		return usageError{}
 	}
-	store := state.Open(cfg.StateDir, p.Name)
+	store, closeStore, err := openStore(ctx, cfg, p)
+	if err != nil {
+		return err
+	}
+	defer closeStore()
 	op := args[0]
 	fs := flag.NewFlagSet("state "+op, flag.ContinueOnError)
 	operator := fs.String("operator", "", "who runs the command (required)")
@@ -52,7 +59,7 @@ func stateCmd(args []string, cfg *config.Config, p *profile.Profile, out io.Writ
 		if err != nil {
 			return err
 		}
-		fmt.Fprintf(out, "state initialised for %s in %s (generation %d)\n", st.Profile, cfg.StateDir, st.Generation)
+		fmt.Fprintf(out, "state initialised for %s in %s (generation %d)\n", st.Profile, store, st.Generation)
 		return nil
 	}
 	keys, ok := opArgs[op]
@@ -81,6 +88,19 @@ func stateCmd(args []string, cfg *config.Config, p *profile.Profile, out io.Writ
 	}
 	fmt.Fprintf(out, "%s appended to the operator log; the running keeper applies it within seconds\n", op)
 	return nil
+}
+
+// openStore opens the profile's state store: POPPIE_STATE_DIR, or GCS with
+// Application Default Credentials (GOOGLE_APPLICATION_CREDENTIALS).
+func openStore(ctx context.Context, cfg *config.Config, p *profile.Profile) (state.Backend, func(), error) {
+	if p.State.Store != profile.StoreGCS {
+		return state.Open(cfg.StateDir, p.Name), func() {}, nil
+	}
+	c, err := storage.NewClient(ctx)
+	if err != nil {
+		return nil, nil, fmt.Errorf("gcs client: %w", err)
+	}
+	return state.NewGCS(c, p.State.Bucket, p.State.Prefix, p.Name), func() { c.Close() }, nil
 }
 
 func flagName(arg string) string {

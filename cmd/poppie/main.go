@@ -32,9 +32,10 @@ const usage = `usage:
   poppie config validate [--tier production]
   poppie version
 
-Environment: POPPIE_PROFILE, POPPIE_RPC_URL, POPPIE_STATE_DIR (/data), KEEPER_PRIVATE_KEY
-or POPPIE_KMS_KEY_NAME, STREAMS_USER_ID, STREAMS_SECRET, POPPIE_DISCORD_WEBHOOK,
-POPPIE_LISTEN (:8080), POPPIE_LOG_LEVEL (INFO).
+Environment: POPPIE_PROFILE, POPPIE_RPC_URL, POPPIE_STATE_DIR (/data; file store),
+GOOGLE_APPLICATION_CREDENTIALS (gcs store), KEEPER_PRIVATE_KEY or POPPIE_KMS_KEY_NAME,
+STREAMS_USER_ID, STREAMS_SECRET, POPPIE_DISCORD_WEBHOOK, POPPIE_LISTEN (:8080),
+POPPIE_LOG_LEVEL (INFO).
 `
 
 func main() {
@@ -78,7 +79,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	case "run":
 		return serve(ctx, cfg, p)
 	case "state":
-		return stateCmd(rest, cfg, p, out)
+		return stateCmd(ctx, rest, cfg, p, out)
 	case "key":
 		return keyCmd(ctx, rest, cfg, p, out)
 	default:
@@ -108,7 +109,8 @@ func newSigner(ctx context.Context, cfg *config.Config, p *profile.Profile) (cha
 }
 
 func facts(cfg *config.Config, p *profile.Profile) keeper.Facts {
-	return keeper.Facts{KMS: cfg.KMSKeyName != "", Discord: cfg.Discord != "", Verified: !p.DataStreams.UnverifiedReports}
+	return keeper.Facts{KMS: cfg.KMSKeyName != "", Discord: cfg.Discord != "", Verified: !p.DataStreams.UnverifiedReports,
+		SharedState: p.State.Store == profile.StoreGCS}
 }
 
 func configCmd(args []string, cfg *config.Config, p *profile.Profile, out io.Writer) error {

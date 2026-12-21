@@ -21,6 +21,17 @@ var (
 	ErrExists   = errors.New("state already exists")
 )
 
+// Backend is a state store: the file store (Store) or GCS. Every
+// implementation refuses missing, corrupt and conflicting state the same way.
+type Backend interface {
+	Load() (*State, error)
+	Save(st *State, now time.Time) error
+	Init(ackBootstrap bool, operator, reason string, now time.Time) (*State, error)
+	AppendOp(op Op, labels []string) error
+	ReadOps(offset int64) ([]Entry, error)
+	String() string // where the state lives
+}
+
 // Store is the file store in one directory.
 type Store struct {
 	dir     string
@@ -29,6 +40,8 @@ type Store struct {
 
 // Open returns the store for profile in dir.
 func Open(dir, profile string) *Store { return &Store{dir: dir, profile: profile} }
+
+func (s *Store) String() string { return s.dir }
 
 func (s *Store) path(name string) string { return filepath.Join(s.dir, name) }
 
@@ -70,6 +83,11 @@ func (s *Store) read() (*State, error) {
 	if err != nil {
 		return nil, err
 	}
+	return decode(raw, s.profile)
+}
+
+// decode parses and checks one state document.
+func decode(raw []byte, profile string) (*State, error) {
 	var head struct {
 		Schema int `json:"schema"`
 	}
@@ -88,8 +106,8 @@ func (s *Store) read() (*State, error) {
 	if st.Generation == 0 {
 		return nil, fmt.Errorf("%w: generation 0", ErrCorrupt)
 	}
-	if st.Profile != s.profile {
-		return nil, fmt.Errorf("%w: %q, want %q", ErrProfile, st.Profile, s.profile)
+	if st.Profile != profile {
+		return nil, fmt.Errorf("%w: %q, want %q", ErrProfile, st.Profile, profile)
 	}
 	st.normalise()
 	return &st, nil
@@ -121,11 +139,9 @@ func (s *Store) Save(st *State, now time.Time) error {
 // Init creates the first state. It refuses without an acknowledgement, an
 // operator and a reason, or when state already exists.
 func (s *Store) Init(ackBootstrap bool, operator, reason string, now time.Time) (*State, error) {
-	if !ackBootstrap {
-		return nil, errors.New("state init needs --ack-bootstrap: the first cycle accepts every current multiplier unchecked")
-	}
-	if operator == "" || reason == "" {
-		return nil, errors.New("state init needs an operator and a reason")
+	st, err := first(s.profile, ackBootstrap, operator, reason, now)
+	if err != nil {
+		return nil, err
 	}
 	unlock, err := s.lock()
 	if err != nil {
@@ -137,18 +153,35 @@ func (s *Store) Init(ackBootstrap bool, operator, reason string, now time.Time) 
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
-	st := New(s.profile, Init{Operator: operator, Reason: reason, At: now.UTC()})
-	st.Generation, st.UpdatedAt = 1, now.UTC()
 	if err := s.write(st, func() {}); err != nil {
 		return nil, err
 	}
 	return st, nil
 }
 
+// first returns the acknowledged first state (generation 1).
+func first(profile string, ackBootstrap bool, operator, reason string, now time.Time) (*State, error) {
+	if !ackBootstrap {
+		return nil, errors.New("state init needs --ack-bootstrap: the first cycle accepts every current multiplier unchecked")
+	}
+	if operator == "" || reason == "" {
+		return nil, errors.New("state init needs an operator and a reason")
+	}
+	st := New(profile, Init{Operator: operator, Reason: reason, At: now.UTC()})
+	st.Generation, st.UpdatedAt = 1, now.UTC()
+	return st, nil
+}
+
+// encode is the stored form of st.
+func encode(st *State) ([]byte, error) {
+	raw, err := json.MarshalIndent(st, "", "  ")
+	return append(raw, '\n'), err
+}
+
 // write replaces state.json atomically: unique temp file, fsync, rename,
 // fsync dir. renamed runs right after the rename.
 func (s *Store) write(st *State, renamed func()) error {
-	raw, err := json.MarshalIndent(st, "", "  ")
+	raw, err := encode(st)
 	if err != nil {
 		return err
 	}
@@ -157,7 +190,7 @@ func (s *Store) write(st *State, renamed func()) error {
 		return err
 	}
 	defer os.Remove(tmp.Name())
-	if _, err := tmp.Write(append(raw, '\n')); err != nil {
+	if _, err := tmp.Write(raw); err != nil {
 		tmp.Close()
 		return err
 	}

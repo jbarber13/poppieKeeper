@@ -1,5 +1,6 @@
-// Package state is the keeper's one persisted document (schema 1), its file
-// store (flock, generation CAS, atomic replace) and the operator log.
+// Package state is the keeper's one persisted document (schema 1), the
+// operator log, and their stores: a directory (flock, generation CAS, atomic
+// replace) or a GCS bucket (generation preconditions).
 package state
 
 import (

@@ -1,12 +1,10 @@
 package state
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"slices"
 	"strconv"
@@ -61,13 +59,7 @@ type Entry struct {
 // AppendOp appends op to operator.log under the state lock. labels are the
 // profile's asset labels, which label arguments must name.
 func (s *Store) AppendOp(op Op, labels []string) error {
-	if op.Operator == "" || op.Reason == "" {
-		return errors.New("operator commands need --operator and --reason")
-	}
-	if err := checkOp(op, labels); err != nil {
-		return err
-	}
-	line, err := json.Marshal(op)
+	line, err := opLine(op, labels)
 	if err != nil {
 		return err
 	}
@@ -94,7 +86,7 @@ func (s *Store) AppendOp(op Op, labels []string) error {
 			line = append([]byte{'\n'}, line...)
 		}
 	}
-	if _, err := f.Write(append(line, '\n')); err != nil {
+	if _, err := f.Write(line); err != nil {
 		f.Close()
 		return err
 	}
@@ -114,35 +106,45 @@ func (s *Store) ReadOps(offset int64) ([]Entry, error) {
 		return nil, err
 	}
 	defer unlock()
-	f, err := os.Open(s.path("operator.log"))
+	raw, err := os.ReadFile(s.path("operator.log"))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
-	fi, err := f.Stat()
-	if err != nil {
+	return parseOps(raw, offset)
+}
+
+// opLine validates op and returns its operator.log line.
+func opLine(op Op, labels []string) ([]byte, error) {
+	if op.Operator == "" || op.Reason == "" {
+		return nil, errors.New("operator commands need --operator and --reason")
+	}
+	if err := checkOp(op, labels); err != nil {
 		return nil, err
 	}
-	if fi.Size() < offset {
-		return nil, fmt.Errorf("%w: %d bytes, applied offset %d", ErrOplogTruncated, fi.Size(), offset)
+	line, err := json.Marshal(op)
+	return append(line, '\n'), err
+}
+
+// parseOps returns the complete lines of log from offset on.
+func parseOps(log []byte, offset int64) ([]Entry, error) {
+	if offset < 0 {
+		return nil, fmt.Errorf("operator offset %d is negative", offset)
 	}
-	if _, err := f.Seek(offset, io.SeekStart); err != nil {
-		return nil, err
+	if int64(len(log)) < offset {
+		return nil, fmt.Errorf("%w: %d bytes, applied offset %d", ErrOplogTruncated, len(log), offset)
 	}
 	var out []Entry
-	r := bufio.NewReader(f)
 	pos := offset
-	for {
-		line, err := r.ReadBytes('\n')
-		if errors.Is(err, io.EOF) {
+	for rest := log[offset:]; ; {
+		i := bytes.IndexByte(rest, '\n')
+		if i < 0 {
 			return out, nil // a partial last line is read next time
 		}
-		if err != nil {
-			return nil, err
-		}
+		line := rest[:i+1]
+		rest = rest[i+1:]
 		e := Entry{Offset: pos, End: pos + int64(len(line))}
 		pos = e.End
 		dec := json.NewDecoder(bytes.NewReader(line))

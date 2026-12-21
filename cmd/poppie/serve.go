@@ -58,7 +58,11 @@ func serve(ctx context.Context, cfg *config.Config, p *profile.Profile) error {
 		discord = alert.NewDiscord(cfg.Discord, log)
 		go discord.Run(ctx)
 	}
-	store := state.Open(cfg.StateDir, p.Name)
+	store, closeStore, err := openStore(ctx, cfg, p)
+	if err != nil {
+		return err
+	}
+	defer closeStore()
 	alerts := alert.NewRouter(log, p.Name, discord)
 	if awaitState(ctx, store, alerts, log, cfg.Listen, p.Name, stateRetry); ctx.Err() != nil {
 		return nil
@@ -81,7 +85,7 @@ const stateRetry = 10 * time.Second
 // or repair it, instead of a restart loop. It pages once, answers every HTTP
 // request with 503 and re-reads the state every retry. It returns once the
 // state loads or ctx ends.
-func awaitState(ctx context.Context, store *state.Store, alerts *alert.Router, log *slog.Logger, listen, profile string, retry time.Duration) {
+func awaitState(ctx context.Context, store state.Backend, alerts *alert.Router, log *slog.Logger, listen, profile string, retry time.Duration) {
 	_, err := store.Load()
 	if err == nil {
 		return

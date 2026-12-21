@@ -51,6 +51,7 @@ type Profile struct {
 	StockGate         StockGate   `json:"stock_gate"`
 	Reality           Reality     `json:"reality"`
 	D21               D21         `json:"d21"`
+	State             StateStore  `json:"state"`
 	Assets            []Asset     `json:"assets"`
 
 	// SHA256 of the embedded file (hex), set by Load.
@@ -197,6 +198,19 @@ type Reality struct {
 	PruneAfter        Duration       `json:"prune_after"`
 }
 
+// State stores.
+const (
+	StoreFile = "file" // POPPIE_STATE_DIR; the default
+	StoreGCS  = "gcs"
+)
+
+// StateStore is where state.json and operator.log live (K-51).
+type StateStore struct {
+	Store  string `json:"store,omitempty"`
+	Bucket string `json:"bucket,omitempty"`
+	Prefix string `json:"prefix,omitempty"`
+}
+
 // D21 holds the emergency asset freeze limits.
 type D21 struct {
 	MaxPausesPerHour int `json:"max_pauses_per_hour"`
@@ -312,6 +326,7 @@ var (
 	feedRe    = regexp.MustCompile(`^0x[0-9a-f]{64}$`)
 	nameRe    = regexp.MustCompile(`^[A-Za-z0-9.\-]+$`)
 	profileRe = regexp.MustCompile(`^[a-z0-9-]+$`)
+	bucketRe  = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{1,61}[a-z0-9]$`)
 )
 
 // Validate checks addresses, assets, feed IDs and thresholds.
@@ -401,6 +416,21 @@ func (p *Profile) Validate() error {
 		if v.MaxQuoteAge.Duration <= 0 {
 			bad("stock_gate.sessions.%s.max_quote_age must be positive", s)
 		}
+	}
+	switch st := p.State; st.Store {
+	case "", StoreFile:
+		if st.Bucket != "" || st.Prefix != "" {
+			bad("state.bucket and state.prefix need state.store %q", StoreGCS)
+		}
+	case StoreGCS:
+		if !bucketRe.MatchString(st.Bucket) {
+			bad("state.bucket %q: want a GCS bucket name", st.Bucket)
+		}
+		if strings.HasPrefix(st.Prefix, "/") || strings.HasSuffix(st.Prefix, "/") || strings.Contains(st.Prefix, "//") {
+			bad("state.prefix %q: want path segments without leading, trailing or double slashes", st.Prefix)
+		}
+	default:
+		bad("state.store %q: want %q or %q", st.Store, StoreFile, StoreGCS)
 	}
 	errs = append(errs, p.validateAssets()...)
 	return errors.Join(errs...)

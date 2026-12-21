@@ -48,7 +48,7 @@ type Deps struct {
 	Profile *profile.Profile
 	Client  *chain.Client
 	Signer  chain.Signer
-	Store   *state.Store
+	Store   state.Backend
 	Streams *datastreams.Client
 	Quotes  []quotes.Source // second sources; none in the test tier
 	Issuers *issuer.Registry

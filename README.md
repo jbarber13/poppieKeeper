@@ -10,7 +10,7 @@ implementation. Deployed on Fly.io as `poppie-arb-keeper` (Arbitrum test instanc
 ```
 cmd/poppie/           main and subcommands
 internal/profile/     embedded per-deployment profile (profiles/<name>.json): addresses, assets, every threshold
-internal/state/       state.json (schema 1, flock + generation CAS, atomic replace) and the operator log
+internal/state/       state.json (schema 1) and the operator log; file store (flock + generation CAS) or GCS store
 internal/decide/      pure decisions: code table, session select, stock gate, guards, skip streaks, holds
 internal/issuer/      Issuer interface and registry
 internal/reality/     Reality rToken issuer: registry events, book, multiplier gate, reader
@@ -57,7 +57,8 @@ Only endpoints and secrets; everything else is in the profile. Secrets are unset
 |---|---|
 | `POPPIE_PROFILE` | embedded profile name (`arbitrum-c`) |
 | `POPPIE_RPC_URL` | Arbitrum RPC (one endpoint; secret: carries the API key) |
-| `POPPIE_STATE_DIR` | state directory, default `/data` |
+| `POPPIE_STATE_DIR` | state directory for the file store, default `/data` |
+| `GOOGLE_APPLICATION_CREDENTIALS` | service-account key for the GCS state store |
 | `KEEPER_PRIVATE_KEY` or `POPPIE_KMS_KEY_NAME` | signer: local key (deployed) or a GCP KMS key version |
 | `STREAMS_USER_ID`, `STREAMS_SECRET` | Chainlink Data Streams credentials |
 | `POPPIE_DISCORD_WEBHOOK` | pager for page-class alerts (optional in the test tier) |
@@ -87,6 +88,14 @@ poppie version
 
 On Fly the image has no shell: `fly ssh console -C "/poppie state hold --label rAAPL --operator NAME --reason WHY"`.
 
+The profile's `state` picks the store. Omitted (or `"store": "file"`): `state.json` and `operator.log` in
+`POPPIE_STATE_DIR`. `{"store": "gcs", "bucket": B, "prefix": P}` (K-51): the objects `P/state.json` and
+`P/operator.log` in bucket B, read and written with Application Default Credentials. Every write is conditional
+on the object generation read before it (`ifGenerationMatch`, 0 to create), so a second writer is the same
+`state conflict` as with the file store, and concurrent operator commands retry until each lands once.
+Versioned backups are the bucket's object versioning (`poppie-keeper-state`: versioning on, noncurrent versions
+kept 30 days); restore one by copying a noncurrent generation over `state.json`.
+
 ## D21 asset freeze and the gap-fix flow
 
 An `AdminPriceForced` on an asset that was not paused at that block is answered with `pauseAssets([asset])` from
@@ -112,7 +121,7 @@ of these is missing; `poppie config validate --tier production` prints the list:
 - a KMS signer (not a local key);
 - at least one second price source (D11; the test tier runs with the stock gate off);
 - two or more RPCs with a quorum (not implemented);
-- a shared state store (not implemented);
+- a shared state store (`state.store` `gcs`, K-51);
 - a Discord webhook;
 - Data Streams DON signature verification (K-14; on unless the profile sets `data_streams.unverified_reports`,
   which only the test tier may).

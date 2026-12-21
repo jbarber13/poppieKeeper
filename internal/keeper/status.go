@@ -124,11 +124,12 @@ type Facts struct {
 	Discord       bool
 	// Verified: Data Streams DON report signatures are verified (K-14).
 	Verified bool
+	// SharedState: state lives in GCS, not on a local volume (K-51).
+	SharedState bool
 }
 
 // Gaps lists what the production tier requires and this deployment lacks.
-// Quorum RPC and a shared state store are not implemented, so production
-// always has gaps.
+// Quorum RPC is not implemented, so production always has gaps.
 func Gaps(f Facts) []string {
 	var g []string
 	if !f.KMS {
@@ -137,9 +138,10 @@ func Gaps(f Facts) []string {
 	if f.SecondSources < 1 {
 		g = append(g, "second sources: none configured (D11 needs at least one)")
 	}
-	g = append(g,
-		"RPC: one endpoint, no quorum (multi-RPC quorum is not implemented)",
-		"state store: a local volume, not a shared store (not implemented)")
+	g = append(g, "RPC: one endpoint, no quorum (multi-RPC quorum is not implemented)")
+	if !f.SharedState {
+		g = append(g, "state store: a local volume, not a shared store (state.store gcs, K-51)")
+	}
 	if !f.Discord {
 		g = append(g, "pager: no Discord webhook (POPPIE_DISCORD_WEBHOOK)")
 	}
