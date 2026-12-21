@@ -1,7 +1,8 @@
 // Package datastreams fetches and decodes Chainlink Data Streams reports
 // (RWA Standard v8, RWA Advanced v11). Every requested feed gets a typed
 // status; a report is bound to the feed it was requested for by the feed ID
-// inside its blob, and dated by the blob's observationsTimestamp.
+// inside its blob, dated by the blob's observationsTimestamp, and checked
+// against its DON's signatures by Verify.
 package datastreams
 
 import (
@@ -38,6 +39,9 @@ const (
 	// StatusRejected: the report decoded but is not bound to the request
 	// (another feed ID).
 	StatusRejected Status = "rejected"
+	// StatusUnverified: the report failed DON signature verification, or
+	// its DON could not be read (Verify).
+	StatusUnverified Status = "unverified"
 )
 
 // NewYork is the America/New_York location, from the embedded tz database.
@@ -89,6 +93,8 @@ type Report struct {
 	LastSeen time.Time
 	// Bid and Ask (v11 only; nil when negative or v8).
 	Bid, Ask *uint256.Int
+
+	proof *proof // the DON signatures over the blob these fields came from
 }
 
 // Spread returns (ask - bid) / mid, false when it cannot be computed.
@@ -239,7 +245,8 @@ const (
 // Decode decodes a fullReport, the hex ABI encoding of
 // (bytes32[3] reportContext, bytes reportBlob, bytes32[] rs, bytes32[] ss, bytes32 rawVs).
 // The schema comes from the requested feed ID's prefix (0x0008 v8, 0x000b
-// v11) and the blob must have exactly that schema's length.
+// v11) and the blob must have exactly that schema's length. Decode does not
+// check the signatures: Verify does.
 func Decode(feedID, fullReport string) (Report, error) {
 	fid := Normalize(feedID)
 	var isV8 bool
@@ -254,20 +261,17 @@ func Decode(feedID, fullReport string) (Report, error) {
 	if err != nil {
 		return Report{}, fmt.Errorf("hex decode: %w", err)
 	}
-	if len(data) < 128 {
+	if len(data) < 224 {
 		return Report{}, fmt.Errorf("report too short: %d bytes", len(data))
 	}
-	off := new(big.Int).SetBytes(data[96:128])
-	if !off.IsUint64() || off.Uint64()+32 > uint64(len(data)) {
-		return Report{}, fmt.Errorf("blob offset out of range: %s", off)
+	blob, err := dynamic(data, 3, 1)
+	if err != nil {
+		return Report{}, fmt.Errorf("report blob: %w", err)
 	}
-	o := off.Uint64()
-	n := new(big.Int).SetBytes(data[o : o+32])
-	start := o + 32
-	if !n.IsUint64() || start+n.Uint64() > uint64(len(data)) {
-		return Report{}, fmt.Errorf("blob data out of range: start=%d len=%s total=%d", start, n, len(data))
+	pf, err := newProof(data, blob)
+	if err != nil {
+		return Report{}, err
 	}
-	blob := data[start : start+n.Uint64()]
 	want, schema := v11Len, "v11"
 	if isV8 {
 		want, schema = v8Len, "v8"
@@ -297,7 +301,7 @@ func Decode(feedID, fullReport string) (Report, error) {
 	if !obs.IsInt64() || obs.Sign() == 0 {
 		return Report{}, fmt.Errorf("observationsTimestamp out of range")
 	}
-	r := Report{FeedID: "0x" + hex.EncodeToString(word(wFeedID)), Schema: schema, Observed: time.Unix(obs.Int64(), 0)}
+	r := Report{FeedID: "0x" + hex.EncodeToString(word(wFeedID)), Schema: schema, Observed: time.Unix(obs.Int64(), 0), proof: pf}
 	midIdx, statusIdx, seenIdx := v11Mid, v11Status, v11LastSeen
 	if isV8 {
 		midIdx, statusIdx, seenIdx = v8Mid, v8Status, v8LastUpdate

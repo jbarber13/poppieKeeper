@@ -22,6 +22,9 @@ const (
 	CodeZeroMid             = "zero_mid"
 	// CodePrimaryUnavailable: a feed that could serve the name failed to fetch.
 	CodePrimaryUnavailable = "primary_unavailable"
+	// CodeReportUnverified: as primary_unavailable, and a feed's report
+	// failed DON signature verification (tampered, or its DON unreadable).
+	CodeReportUnverified = "report_unverified"
 )
 
 // SessionLimits are one session's checks; zero disables a check.
@@ -135,14 +138,15 @@ func failed(s datastreams.Status) bool {
 // report, a non-zero mid that changed within the session limit and a
 // spread within limit. The passing feed whose mid changed last wins. A
 // fetch failure never reads as a closed market: when no feed passes or
-// fails a check, a failed feed makes the skip primary_unavailable. A feed
+// fails a check, a failed feed makes the skip primary_unavailable
+// (report_unverified when a report failed DON verification). A feed
 // missing from results is a failed fetch, and so is a report dated more
 // than MaxFutureSkew ahead of now (now is taken after every read).
 func Select(feeds profile.Feeds, results map[string]datastreams.Result, now time.Time, p Policy) (datastreams.Report, SelectSkip) {
 	var best *datastreams.Report
 	var rejected, broken []string
 	worst := SelectSkip{}
-	unknown, open := false, datastreams.Session("")
+	unknown, unverified, open := false, false, datastreams.Session("")
 	for _, sf := range SessionFeeds(feeds) {
 		res, ok := results[datastreams.Normalize(sf.ID)]
 		if !ok {
@@ -150,6 +154,7 @@ func Select(feeds profile.Feeds, results map[string]datastreams.Result, now time
 			continue
 		}
 		if failed(res.Status) {
+			unverified = unverified || res.Status == datastreams.StatusUnverified
 			broken = append(broken, fmt.Sprintf("%s: %s (%s)", sf.Role, res.Status, res.Detail))
 			continue
 		}
@@ -193,7 +198,11 @@ func Select(feeds profile.Feeds, results map[string]datastreams.Result, now time
 		worst.Reason = strings.Join(append(rejected, broken...), "; ")
 		return datastreams.Report{}, worst
 	case len(broken) > 0:
-		return datastreams.Report{}, SelectSkip{Code: CodePrimaryUnavailable, Session: open, Reason: strings.Join(broken, "; ")}
+		code := CodePrimaryUnavailable
+		if unverified {
+			code = CodeReportUnverified
+		}
+		return datastreams.Report{}, SelectSkip{Code: code, Session: open, Reason: strings.Join(broken, "; ")}
 	case unknown:
 		return datastreams.Report{}, SelectSkip{Code: CodeMarketStatusUnknown, Reason: "Data Streams market status unknown (0) and no feed serves an open session"}
 	case open != "":

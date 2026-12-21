@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -74,13 +75,14 @@ func TestGaps(t *testing.T) {
 	require.NoError(t, err)
 	all := Gaps(Facts{})
 	require.Len(t, all, 6)
-	best := Gaps(Facts{KMS: true, SecondSources: 2, Discord: true})
+	require.Contains(t, all, "Data Streams: DON report signatures are not verified (data_streams.unverified_reports)")
+	best := Gaps(Facts{KMS: true, SecondSources: 2, Discord: true, Verified: true})
 	require.Equal(t, []string{
 		"RPC: one endpoint, no quorum (multi-RPC quorum is not implemented)",
 		"state store: a local volume, not a shared store (not implemented)",
-		"Data Streams: DON report signatures are not verified (POP-123, not implemented)",
 	}, best, "production never starts today")
-	relaxed := Relaxed(p, Facts{Discord: true})
+	relaxed := Relaxed(p, Facts{Discord: true, Verified: true})
 	require.Contains(t, relaxed, "stock gate off: D11 is not enforced, names are priced on Data Streams alone")
 	require.Contains(t, relaxed, "signer: a local private key, not a KMS key")
+	require.NotContains(t, strings.Join(relaxed, "\n"), "DON report signatures")
 }

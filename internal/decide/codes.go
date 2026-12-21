@@ -33,6 +33,7 @@ var codes = map[string]Class{
 	"mid_stale":                    Warn,
 	"wide_spread":                  Warn,
 	"primary_unavailable":          Warn,
+	"report_unverified":            Page,
 	"no_fresh_second_source":       Warn,
 	"zero_price":                   Warn,
 	"guard_skip":                   Warn,

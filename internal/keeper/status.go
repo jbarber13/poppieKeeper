@@ -122,11 +122,13 @@ type Facts struct {
 	KMS           bool // the signer is a KMS key
 	SecondSources int
 	Discord       bool
+	// Verified: Data Streams DON report signatures are verified (K-14).
+	Verified bool
 }
 
 // Gaps lists what the production tier requires and this deployment lacks.
-// Quorum RPC, a shared state store and DON signature verification are not
-// implemented, so production always has gaps.
+// Quorum RPC and a shared state store are not implemented, so production
+// always has gaps.
 func Gaps(f Facts) []string {
 	var g []string
 	if !f.KMS {
@@ -141,7 +143,10 @@ func Gaps(f Facts) []string {
 	if !f.Discord {
 		g = append(g, "pager: no Discord webhook (POPPIE_DISCORD_WEBHOOK)")
 	}
-	return append(g, "Data Streams: DON report signatures are not verified (POP-123, not implemented)")
+	if !f.Verified {
+		g = append(g, "Data Streams: DON report signatures are not verified (data_streams.unverified_reports)")
+	}
+	return g
 }
 
 // Relaxed lists the guarantees a test-tier deployment runs without.

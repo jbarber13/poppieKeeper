@@ -282,6 +282,34 @@ func TestSkipClasses(t *testing.T) {
 	}
 }
 
+// K-14: a report that failed DON verification is a page, never a quiet or
+// closed-market skip, even when the name is priced from another feed.
+func TestReportUnverified(t *testing.T) {
+	bad := datastreams.Result{Status: datastreams.StatusUnverified, Detail: "DON signatures: duplicate signer"}
+
+	f := newFixture(t)
+	f.reg("rAAPL", bad)
+	out := f.run()
+	require.Nil(t, out.Failure)
+	d := decision(out, "rAAPL")
+	require.False(t, d.Push)
+	require.Equal(t, CodeReportUnverified, d.Code)
+	require.Equal(t, Page, d.Class)
+	require.Contains(t, d.Reason, "duplicate signer")
+	require.True(t, decision(out, "rAMD").Push)
+	a := findAlert(out, CodeReportUnverified)
+	require.NotNil(t, a)
+	require.Equal(t, Page, a.Class)
+	require.Contains(t, a.Detail, f.asset("rAAPL").Feeds.Reg+": DON signatures: duplicate signer")
+
+	f = newFixture(t)
+	f.in.Snapshot.Streams[f.asset("rAAPL").Feeds.Alt] = bad
+	out = f.run()
+	require.True(t, decision(out, "rAAPL").Push, "the verified regular feed still prices")
+	require.Equal(t, []string{CodeReportUnverified}, alertCodes(out))
+	require.Equal(t, Page, findAlert(out, CodeReportUnverified).Class)
+}
+
 func TestOvernightIsNotPriced(t *testing.T) {
 	f := newFixture(t)
 	now := et(22, 0)

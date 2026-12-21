@@ -47,6 +47,9 @@ var newClasses = map[string]Class{
 	// relaxation that must never page.
 	"stock_gate_off": Info, "follower_catching_up": Info,
 	"operator_log_truncated": Page, "operator_command_rejected": Warn,
+	// K-14: a tampered report, or one whose DON cannot be read, is never a
+	// quiet skip.
+	"report_unverified": Page,
 }
 
 func TestNewCodesHaveTheirClass(t *testing.T) {

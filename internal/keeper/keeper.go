@@ -68,6 +68,7 @@ type Keeper struct {
 	log    *slog.Logger
 	now    func() time.Time
 	oracle *chain.Oracle
+	don    *chain.DON // nil: DON signatures not verified (test tier only)
 	sender *chain.Sender
 	st     *state.State
 	labels []string
@@ -99,6 +100,13 @@ func New(ctx context.Context, d Deps) (*Keeper, error) {
 	for _, a := range p.Assets {
 		k.labels = append(k.labels, a.Label)
 		k.byAddr[a.Address] = a
+	}
+	if p.DataStreams.UnverifiedReports {
+		k.log.Warn("Data Streams DON report signatures are not verified", "event", "report_verification", "method", "off")
+	} else {
+		k.don = chain.NewDON(d.Client, p.DataStreams.VerifierProxy)
+		k.log.Info("Data Streams DON report signatures verified off-chain against the Verifier's signer set",
+			"event", "report_verification", "method", "offchain_ecdsa", "verifier_proxy", p.DataStreams.VerifierProxy.Hex())
 	}
 	if err := d.Issuers.Check(p.Assets); err != nil {
 		return nil, err

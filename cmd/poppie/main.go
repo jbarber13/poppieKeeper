@@ -107,8 +107,8 @@ func newSigner(ctx context.Context, cfg *config.Config, p *profile.Profile) (cha
 	return s, func() { client.Close() }, nil
 }
 
-func facts(cfg *config.Config) keeper.Facts {
-	return keeper.Facts{KMS: cfg.KMSKeyName != "", Discord: cfg.Discord != ""}
+func facts(cfg *config.Config, p *profile.Profile) keeper.Facts {
+	return keeper.Facts{KMS: cfg.KMSKeyName != "", Discord: cfg.Discord != "", Verified: !p.DataStreams.UnverifiedReports}
 }
 
 func configCmd(args []string, cfg *config.Config, p *profile.Profile, out io.Writer) error {
@@ -123,7 +123,7 @@ func configCmd(args []string, cfg *config.Config, p *profile.Profile, out io.Wri
 	fmt.Fprintf(out, "profile %s (tier %s, %d assets) sha256 %s: valid\n", p.Name, p.Tier, len(p.Assets), p.SHA256)
 	switch profile.Tier(*tier) {
 	case profile.TierProduction:
-		gaps := keeper.Gaps(facts(cfg))
+		gaps := keeper.Gaps(facts(cfg, p))
 		if p.StockGate.Off {
 			gaps = append(gaps, "stock gate off (not allowed in production)")
 		}
@@ -132,7 +132,7 @@ func configCmd(args []string, cfg *config.Config, p *profile.Profile, out io.Wri
 			return fmt.Errorf("not ready for the production tier")
 		}
 	case profile.TierTest:
-		r := keeper.Relaxed(p, facts(cfg))
+		r := keeper.Relaxed(p, facts(cfg, p))
 		fmt.Fprintf(out, "test tier: relaxed guarantees (%d):\n  - %s\n", len(r), strings.Join(r, "\n  - "))
 	default:
 		return fmt.Errorf("--tier %q: want test or production", *tier)

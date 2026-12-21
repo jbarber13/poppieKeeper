@@ -203,6 +203,18 @@ func (c *Client) CodeAt(ctx context.Context, addr common.Address, h common.Hash)
 	return v, nil
 }
 
+// StorageAt is the storage word at slot of addr at the block with hash h.
+func (c *Client) StorageAt(ctx context.Context, addr common.Address, slot, h common.Hash) (common.Hash, error) {
+	var v hexutil.Bytes
+	if err := c.rpc.CallContext(ctx, &v, "eth_getStorageAt", addr, slot, at(h)); err != nil {
+		return common.Hash{}, fmt.Errorf("rpc: storage: %w", err)
+	}
+	if len(v) > 32 {
+		return common.Hash{}, fmt.Errorf("rpc: storage: %d bytes", len(v))
+	}
+	return common.BytesToHash(v), nil
+}
+
 // Logs runs eth_getLogs over [from, to].
 func (c *Client) Logs(ctx context.Context, from, to uint64, addrs []common.Address, topics []common.Hash) ([]types.Log, error) {
 	q := ethereum.FilterQuery{FromBlock: new(big.Int).SetUint64(from), ToBlock: new(big.Int).SetUint64(to), Addresses: addrs}

@@ -90,19 +90,28 @@ const (
 	v8ID  = "0x00080000000000000000000000000000000000000000000000000000000000aa"
 )
 
-// fullReport wraps a blob in the fullReport ABI envelope.
-func fullReport(blob []byte) string {
+// fullReport wraps a blob in the fullReport ABI envelope, unsigned.
+func fullReport(blob []byte) string { return signedReport([96]byte{}, blob, nil) }
+
+// signedReport is the fullReport ABI encoding of (bytes32[3] reportContext,
+// bytes reportBlob, bytes32[] rs, bytes32[] ss, bytes32 rawVs).
+func signedReport(ctx [96]byte, blob []byte, sigs [][65]byte) string {
 	w := func(v int) []byte { return new(big.Int).SetInt64(int64(v)).FillBytes(make([]byte, 32)) }
-	var out []byte
-	out = append(out, make([]byte, 96)...)
+	n := len(sigs)
+	var rs, ss []byte
+	vs := make([]byte, 32)
+	for i, s := range sigs {
+		rs, ss, vs[i] = append(rs, s[:32]...), append(ss, s[32:64]...), s[64]
+	}
+	out := append([]byte{}, ctx[:]...)
 	out = append(out, w(224)...)
 	out = append(out, w(224+32+len(blob))...)
-	out = append(out, w(224+64+len(blob))...)
-	out = append(out, make([]byte, 32)...)
+	out = append(out, w(224+64+len(blob)+32*n)...)
+	out = append(out, vs...)
 	out = append(out, w(len(blob))...)
 	out = append(out, blob...)
-	out = append(out, w(0)...)
-	out = append(out, w(0)...)
+	out = append(append(out, w(n)...), rs...)
+	out = append(append(out, w(n)...), ss...)
 	return "0x" + hex.EncodeToString(out)
 }
 

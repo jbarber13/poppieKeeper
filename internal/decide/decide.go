@@ -204,6 +204,9 @@ func Run(in Input) Output {
 		return gated(out, p, code, why)
 	}
 
+	if bad := unverified(snap.Streams); bad != "" {
+		alert(CodeReportUnverified, "", bad)
+	}
 	if f := primaryDown(p.Assets, snap.Oracle, snap.Streams); f != "" {
 		return fail(CodePrimaryUnavailable, f)
 	}
@@ -311,6 +314,27 @@ func primaryDown(assets []profile.Asset, oracle map[common.Address]OracleAsset, 
 	}
 	sort.Strings(parts)
 	return "every Data Streams fetch failed: " + strings.Join(parts, " ")
+}
+
+// unverified describes the reports that failed DON signature verification
+// ("" when none): a tampered report or an unreadable signer set pages even
+// when the name is priced from another feed.
+func unverified(res map[string]datastreams.Result) string {
+	var parts []string
+	for id, r := range res {
+		if r.Status == datastreams.StatusUnverified {
+			parts = append(parts, id+": "+r.Detail)
+		}
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	sort.Strings(parts)
+	n := len(parts)
+	if n > 3 {
+		parts = append(parts[:3], fmt.Sprintf("+%d more", n-3))
+	}
+	return fmt.Sprintf("%d of %d Data Streams reports failed DON signature verification: %s", n, len(res), strings.Join(parts, "; "))
 }
 
 func countStatus(res map[string]datastreams.Result, s datastreams.Status) int {

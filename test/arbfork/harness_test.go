@@ -213,6 +213,7 @@ func newHarnessWith(t *testing.T, assets []profile.Asset, o harnessOpts) *harnes
 	}
 	require.NoError(t, p.Validate())
 	h.p = p
+	h.installDON()
 
 	// Configure assets: breaker 20%, cumulative cap 30%; seed prices.
 	var addrs []common.Address

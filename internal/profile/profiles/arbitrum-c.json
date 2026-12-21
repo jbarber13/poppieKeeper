@@ -46,7 +46,8 @@
       "overnight": 0.05
     },
     "regular_open_grace": "10m",
-    "fetch_concurrency": 8
+    "fetch_concurrency": 8,
+    "verifier_proxy": "0x478Aa2aC9F6D65F84e09D9185d126c3a17c2a93C"
   },
   "stock_gate": "off",
   "reality": {

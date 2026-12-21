@@ -27,7 +27,7 @@ func serve(ctx context.Context, cfg *config.Config, p *profile.Profile) error {
 		return err
 	}
 	log := newLogger(cfg)
-	f := facts(cfg)
+	f := facts(cfg, p)
 	switch p.Tier {
 	case profile.TierProduction:
 		if gaps := keeper.Gaps(f); len(gaps) > 0 {

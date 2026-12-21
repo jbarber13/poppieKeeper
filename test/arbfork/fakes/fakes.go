@@ -9,6 +9,7 @@
 package fakes
 
 import (
+	"crypto/ecdsa"
 	"encoding/hex"
 	"encoding/json"
 	"math/big"
@@ -18,6 +19,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/crypto"
 )
 
 // --- Chainlink Data Streams ---
@@ -46,6 +50,35 @@ type feed struct {
 type ReportOpts struct {
 	LastSeen time.Time // mid last changed; zero = observation time
 	Bid, Ask *big.Int  // 18 dp; nil = the mid
+	// Tamper flips a bit of the mid after the DON signed the report.
+	Tamper bool
+}
+
+// The fake DON: DONF+1 of its keys sign every report under DONDigest.
+const DONF = 1
+
+var (
+	DONDigest = common.HexToHash("0x0009000000000000000000000000000000000000000000000000000000f00d01")
+	donKeys   = func() []*ecdsa.PrivateKey {
+		var out []*ecdsa.PrivateKey
+		for i := range 4 {
+			k, err := crypto.ToECDSA(common.LeftPadBytes([]byte{0xd0, byte(i + 1)}, 32))
+			if err != nil {
+				panic(err)
+			}
+			out = append(out, k)
+		}
+		return out
+	}()
+)
+
+// DONSigners is the fake DON's signer set.
+func DONSigners() []common.Address {
+	var out []common.Address
+	for _, k := range donKeys {
+		out = append(out, crypto.PubkeyToAddress(k.PublicKey))
+	}
+	return out
 }
 
 // DataStreams fakes the Data Streams REST API.
@@ -134,9 +167,10 @@ func word(v *big.Int) []byte {
 
 func u(v int64) []byte { return word(big.NewInt(v)) }
 
-// EncodeReport builds a fullReport: (bytes32[3] ctx, bytes blob,
-// bytes32[] rs, bytes32[] ss, bytes32 rawVs). The schema follows the feed
-// ID prefix: 0x0008 -> v8 (9 words), otherwise v11 (14 words).
+// EncodeReport builds a fullReport signed by the fake DON: (bytes32[3] ctx,
+// bytes blob, bytes32[] rs, bytes32[] ss, bytes32 rawVs). The schema
+// follows the feed ID prefix: 0x0008 -> v8 (9 words), otherwise v11 (14
+// words).
 func EncodeReport(feedID string, price *big.Int, obs int64, status uint32) []byte {
 	return EncodeReportWith(feedID, price, obs, status, ReportOpts{})
 }
@@ -175,20 +209,36 @@ func EncodeReportWith(feedID string, price *big.Int, obs int64, status uint32, o
 			blob = append(blob, w...)
 		}
 	}
-	var out []byte
-	out = append(out, make([]byte, 96)...) // report context
-	headLen := int64(32 * 7)               // ctx(3) + 3 offsets + rawVs
+	// Report context: config digest, epoch and round, extra hash. The DON
+	// signs keccak256(keccak256(blob) || context).
+	ctx := append(append(DONDigest.Bytes(), u(obs)...), make([]byte, 32)...)
+	h := crypto.Keccak256(crypto.Keccak256(blob), ctx)
+	n := DONF + 1
+	var rs, ss []byte
+	vs := make([]byte, 32)
+	for i, k := range donKeys[:n] {
+		sig, err := crypto.Sign(h, k)
+		if err != nil {
+			panic(err)
+		}
+		rs, ss, vs[i] = append(rs, sig[:32]...), append(ss, sig[32:64]...), sig[64]
+	}
+	if o.Tamper {
+		blob[7*32-1] ^= 1 // word 6: the v11 mid, the v8 lastUpdateTimestamp
+	}
+	out := append([]byte{}, ctx...)
+	headLen := int64(32 * 7) // ctx(3) + 3 offsets + rawVs
 	blobOff := headLen
 	rsOff := blobOff + 32 + int64(len(blob))
-	ssOff := rsOff + 32
+	ssOff := rsOff + 32 + int64(len(rs))
 	out = append(out, u(blobOff)...)
 	out = append(out, u(rsOff)...)
 	out = append(out, u(ssOff)...)
-	out = append(out, make([]byte, 32)...) // rawVs
+	out = append(out, vs...)
 	out = append(out, u(int64(len(blob)))...)
 	out = append(out, blob...)
-	out = append(out, u(0)...) // rs len
-	out = append(out, u(0)...) // ss len
+	out = append(append(out, u(int64(n))...), rs...)
+	out = append(append(out, u(int64(n))...), ss...)
 	return out
 }
 

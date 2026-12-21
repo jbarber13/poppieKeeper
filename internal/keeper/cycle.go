@@ -14,6 +14,7 @@ import (
 
 	"github.com/oku-trade/poppie/internal/alert"
 	"github.com/oku-trade/poppie/internal/chain"
+	"github.com/oku-trade/poppie/internal/datastreams"
 	"github.com/oku-trade/poppie/internal/decide"
 	"github.com/oku-trade/poppie/internal/issuer"
 	"github.com/oku-trade/poppie/internal/profile"
@@ -238,7 +239,8 @@ func failureCode(f *decide.Failure) string {
 }
 
 // gather reads every input of a cycle at block b (by hash), then Data
-// Streams and the second sources.
+// Streams (DON signatures checked against the signer sets at b) and the
+// second sources.
 func (k *Keeper) gather(ctx context.Context, b issuer.Block) (decide.Snapshot, error) {
 	addrs := make([]common.Address, len(k.p.Assets))
 	for i, a := range k.p.Assets {
@@ -277,6 +279,9 @@ func (k *Keeper) gather(ctx context.Context, b issuer.Block) (decide.Snapshot, e
 	}
 	if len(feeds) > 0 {
 		snap.Streams = k.d.Streams.Fetch(ctx, feeds)
+		if k.don != nil {
+			datastreams.Verify(ctx, snap.Streams, k.don, b.Hash)
+		}
 	}
 	if !k.p.StockGate.Off {
 		snap.Quotes, snap.Sources, snap.SourcesDown = k.fetchQuotes(ctx, configured)

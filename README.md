@@ -14,9 +14,9 @@ internal/state/       state.json (schema 1, flock + generation CAS, atomic repla
 internal/decide/      pure decisions: code table, session select, stock gate, guards, skip streaks, holds
 internal/issuer/      Issuer interface and registry
 internal/reality/     Reality rToken issuer: registry events, book, multiplier gate, reader
-internal/datastreams/ Data Streams fetch, decode, feed binding
+internal/datastreams/ Data Streams fetch, decode, feed binding, DON signature verification
 internal/quotes/      second sources (Alpha Vantage, Polygon); none in the test tier
-internal/chain/       RPC client (block-hash pinned reads), log follower, oracle ABI, sender, signers
+internal/chain/       RPC client (block-hash pinned reads), log follower, oracle ABI, sender, signers, DON configs
 internal/alert/       severity routing, dedupe, log and Discord sinks
 internal/keeper/      the service: main loop, push cycle, D21, /status, /healthz
 internal/authority/   post-quantum authority signer and keeper-account digest
@@ -114,4 +114,12 @@ of these is missing; `poppie config validate --tier production` prints the list:
 - two or more RPCs with a quorum (not implemented);
 - a shared state store (not implemented);
 - a Discord webhook;
-- Data Streams DON signature verification (POP-123, not implemented).
+- Data Streams DON signature verification (K-14; on unless the profile sets `data_streams.unverified_reports`,
+  which only the test tier may).
+
+Data Streams reports are verified off-chain (K-14, POP-123): each signature is recovered over
+keccak256(keccak256(reportBlob) || reportContext) and a report needs exactly f+1 signatures by distinct signers of
+its config digest. The signer set and f are read at the cycle's pinned block from the Arbitrum Verifier that the
+profile's `data_streams.verifier_proxy` names for the digest (`getVerifier`; storage of `Verifier 2.0.0`, any other
+version is refused). This trusts the RPC as every other chain read does. A report that fails, or whose config
+cannot be read, is never priced and pages (`report_unverified`).

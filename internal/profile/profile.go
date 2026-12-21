@@ -103,6 +103,11 @@ type DataStreams struct {
 	MaxSpread        Fractions `json:"max_spread"`
 	RegularOpenGrace Duration  `json:"regular_open_grace"`
 	FetchConcurrency int       `json:"fetch_concurrency"`
+	// VerifierProxy is the Data Streams VerifierProxy whose Verifier holds
+	// the DON signer sets reports are checked against (K-14).
+	VerifierProxy common.Address `json:"verifier_proxy"`
+	// UnverifiedReports turns DON signature verification off (test tier only).
+	UnverifiedReports bool `json:"unverified_reports,omitempty"`
 }
 
 // Sessions is one duration per Data Streams session group.
@@ -370,6 +375,12 @@ func (p *Profile) Validate() error {
 		if !(v > 0 && v < 1) {
 			bad("%s must be a fraction in (0, 1)", f)
 		}
+	}
+	switch {
+	case p.DataStreams.UnverifiedReports && p.Tier == TierProduction:
+		bad("data_streams.unverified_reports is not allowed in the production tier (K-14)")
+	case !p.DataStreams.UnverifiedReports && p.DataStreams.VerifierProxy == (common.Address{}):
+		bad("data_streams.verifier_proxy: zero address (required unless unverified_reports)")
 	}
 	switch {
 	case p.StockGate.Off && p.Tier == TierProduction:

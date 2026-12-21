@@ -126,6 +126,11 @@ func TestValidationRules(t *testing.T) {
 		{"warn below floor", func(p *Profile) { p.Keeper.BalanceWarnWei = Wei{big.NewInt(1)} }, "balance_warn_wei must be at least"},
 		{"spread", func(p *Profile) { p.DataStreams.MaxSpread.Regular = 1.5 }, "max_spread.regular"},
 		{"pauses", func(p *Profile) { p.D21.MaxPausesPerHour = 0 }, "max_pauses_per_hour"},
+		{"verifier proxy", func(p *Profile) { p.DataStreams.VerifierProxy = common.Address{} }, "data_streams.verifier_proxy: zero address"},
+		{"unverified in production", func(p *Profile) {
+			p.Tier, p.StockGate = TierProduction, gated()
+			p.DataStreams.UnverifiedReports = true
+		}, "unverified_reports is not allowed in the production tier"},
 		{"stock regular", func(p *Profile) { p.StockGate = gated(); delete(p.StockGate.Sessions, "regular") }, "stock_gate.sessions.regular is required"},
 		{"stock tolerance", func(p *Profile) {
 			p.StockGate = gated()
