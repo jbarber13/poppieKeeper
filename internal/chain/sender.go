@@ -215,7 +215,9 @@ func (x *Sender) nonceAt(ctx context.Context, tag string) (uint64, error) {
 func (x *Sender) estimate(ctx context.Context, call Call) (uint64, error) {
 	var v hexutil.Uint64
 	arg := map[string]any{"from": x.signer.Address(), "to": call.To, "data": hexutil.Bytes(call.Data)}
-	if err := x.local(ctx, func(ctx context.Context, rc *rpc.Client) error { return rc.CallContext(ctx, &v, "eth_estimateGas", arg) }); err != nil {
+	if err := x.local(ctx, func(ctx context.Context, rc *rpc.Client) error {
+		return rc.CallContext(ctx, &v, "eth_estimateGas", arg)
+	}); err != nil {
 		if rev := revertOf(err); rev != nil {
 			return 0, rev
 		}

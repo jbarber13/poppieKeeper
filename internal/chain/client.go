@@ -529,7 +529,9 @@ func (c *Client) LogsUnion(ctx context.Context, from, to uint64, end common.Hash
 	if !served {
 		return nil, errors.Join(errs...)
 	}
-	slices.SortFunc(out, func(a, b types.Log) int { return cmp.Or(cmp.Compare(a.BlockNumber, b.BlockNumber), cmp.Compare(a.Index, b.Index)) })
+	slices.SortFunc(out, func(a, b types.Log) int {
+		return cmp.Or(cmp.Compare(a.BlockNumber, b.BlockNumber), cmp.Compare(a.Index, b.Index))
+	})
 	return out, nil
 }
 
