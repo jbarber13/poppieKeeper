@@ -27,6 +27,7 @@ type fakeNode struct {
 	chainID  uint64
 	head     uint64
 	limit    uint64 // widest accepted getLogs range (0: none)
+	maxAddrs int    // most addresses accepted in a getLogs filter (0: any)
 	ranges   [][2]uint64
 	logsErr  string
 	lastPath string
@@ -126,12 +127,17 @@ func (f *fakeNode) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	case "eth_getLogs":
-		var q struct{ FromBlock, ToBlock hexutil.Uint64 }
+		var q struct {
+			FromBlock, ToBlock hexutil.Uint64
+			Address            []common.Address
+		}
 		_ = json.Unmarshal(req.Params[0], &q)
 		f.ranges = append(f.ranges, [2]uint64{uint64(q.FromBlock), uint64(q.ToBlock)})
 		switch {
 		case f.logsErr != "":
 			rerr = map[string]any{"code": -32000, "message": f.logsErr}
+		case f.maxAddrs > 0 && len(q.Address) > f.maxAddrs:
+			rerr = map[string]any{"code": -32602, "message": fmt.Sprintf("A maximum of %d addresses is allowed.", f.maxAddrs)}
 		case f.limit > 0 && uint64(q.ToBlock-q.FromBlock)+1 > f.limit:
 			rerr = map[string]any{"code": -32602, "message": fmt.Sprintf("query exceeds max block range %d", f.limit)}
 		default:
@@ -319,6 +325,7 @@ func TestRangeLimited(t *testing.T) {
 		"too many requests, rate limit exceeded":                                                    false,
 		"429 Too Many Requests":                                                                     false,
 		"rpc: timeout":                                                                              false,
+		"block range extends beyond current head block":                                             false,
 	} {
 		require.Equal(t, want, rangeLimited(errors.New(msg)), msg)
 	}

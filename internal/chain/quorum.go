@@ -30,6 +30,21 @@ type endpoint struct {
 	bad  error // wrong chain: never used again
 	// fails counts the reads in a row it failed or did not answer in time.
 	fails atomic.Int64
+	// logRange is the widest getLogs range it may accept (0: none refused
+	// yet); noLogs: it refused the log filter itself (LogsUnion skips it).
+	logRange atomic.Uint64
+	noLogs   atomic.Bool
+}
+
+// limitRange lowers logRange to n.
+func (ep *endpoint) limitRange(n uint64) {
+	n = max(n, 1)
+	for {
+		old := ep.logRange.Load()
+		if (old != 0 && old <= n) || ep.logRange.CompareAndSwap(old, n) {
+			return
+		}
+	}
 }
 
 func (ep *endpoint) note(ok bool) {

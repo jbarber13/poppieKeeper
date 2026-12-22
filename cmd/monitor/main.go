@@ -113,6 +113,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	}
 	defer client.Close()
 	client.SetReadTimeout(monitor.ReadTimeout)
+	client.SetLog(log)
 	var send func(string)
 	if cfg.Discord != "" {
 		d := alert.NewDiscord(cfg.Discord, log)

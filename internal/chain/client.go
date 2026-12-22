@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math/big"
 	"net/http"
 	"net/url"
@@ -63,6 +64,7 @@ type Client struct {
 	maxCalls  int
 	// readTimeout bounds one endpoint's answer to a read (0: rpcTimeout).
 	readTimeout time.Duration
+	log         *slog.Logger
 	// base ends with Close: reads still running after their answer was
 	// decided stop then at the latest.
 	base context.Context
@@ -76,6 +78,15 @@ type Client struct {
 // SetReadTimeout bounds each endpoint's answer to a read, so a hung
 // endpoint costs at most d (the monitor and freeze path).
 func (c *Client) SetReadTimeout(d time.Duration) { c.readTimeout = d }
+
+// SetLog logs the follower's step timings at debug level.
+func (c *Client) SetLog(l *slog.Logger) { c.log = l }
+
+func (c *Client) debug(msg string, args ...any) {
+	if c.log != nil {
+		c.log.Debug(msg, args...)
+	}
+}
 
 func dial(ctx context.Context, rawURL, name string) (*endpoint, error) {
 	u, err := url.Parse(rawURL)
@@ -461,33 +472,41 @@ func (c *Client) Logs(ctx context.Context, from, to uint64, addrs []common.Addre
 // LogsUnion runs eth_getLogs over [from, to] on every endpoint and returns
 // the union (by transaction and log index) of the endpoints that also hold
 // block to at hash end: a log is accepted once any of them returns it
-// (Monitor.md 2.2). It fails when none served the range, or with a range
-// limit when any endpoint refused a range of more than one block.
+// (Monitor.md 2.2). An endpoint that refused a range is asked in chunks of
+// half the refused size from then on, at most maxChunks of them (wider
+// ranges skip it); one that refused the filter is not asked again. It fails
+// when none served the range: with errRangeLimit when a range limit kept
+// any from serving and none disagreed on the range end.
 func (c *Client) LogsUnion(ctx context.Context, from, to uint64, end common.Hash, addrs []common.Address, topics []common.Hash) ([]types.Log, error) {
 	eps := c.reads
 	if !slices.Contains(eps, c.logs) {
 		eps = append(slices.Clone(eps), c.logs)
 	}
-	q := ethereum.FilterQuery{FromBlock: new(big.Int).SetUint64(from), ToBlock: new(big.Int).SetUint64(to), Addresses: addrs}
-	if len(topics) > 0 {
-		q.Topics = [][]common.Hash{topics}
-	}
 	type result struct {
 		logs []types.Log
 		err  error
+		skip bool
 	}
 	res := make([]result, len(eps))
+	limited := false
 	var wg sync.WaitGroup
 	for i, ep := range eps {
+		r := &res[i]
+		if lim := ep.logRange.Load(); ep.noLogs.Load() || (lim > 0 && to-from+1 > lim*maxChunks) {
+			r.skip, limited = true, limited || !ep.noLogs.Load()
+			continue
+		}
 		wg.Go(func() {
 			ectx, done := c.endpointCtx(ctx)
 			defer done()
-			r := &res[i]
+			t0 := time.Now()
+			defer func() {
+				c.debug("logs", "endpoint", ep.name, "from", from, "to", to, "ms", time.Since(t0).Milliseconds(), "n", len(r.logs), "err", fmt.Sprint(r.err))
+			}()
 			if r.err = ep.check(ectx, c.chainID, c.profile); r.err != nil {
 				return
 			}
-			if r.logs, r.err = ethclient.NewClient(ep.rpc).FilterLogs(ectx, q); r.err != nil {
-				r.err = fmt.Errorf("rpc: %s: logs [%d,%d]: %w", ep.name, from, to, r.err)
+			if r.logs, r.err = c.chunkedLogs(ectx, ep, from, to, addrs, topics); r.err != nil {
 				return
 			}
 			h, err := getHeader(ectx, ep.rpc, "eth_getBlockByNumber", hexutil.EncodeUint64(to))
@@ -501,16 +520,22 @@ func (c *Client) LogsUnion(ctx context.Context, from, to uint64, end common.Hash
 	var out []types.Log
 	var errs []error
 	seen := map[string]bool{}
-	served := false
+	served, mismatch := false, false
 	for i, r := range res {
+		if r.skip {
+			continue
+		}
+		if r.err != nil && (rangeLimited(r.err) || filterLimited(r.err)) {
+			limited = limited || rangeLimited(r.err)
+			errs = append(errs, r.err)
+			continue
+		}
 		if ctx.Err() == nil {
 			eps[i].note(r.err == nil)
 		}
 		if r.err != nil {
-			if to > from && rangeLimited(r.err) {
-				return nil, r.err
-			}
 			if errors.Is(r.err, ErrLogMismatch) {
+				mismatch = true
 				c.mu.Lock()
 				c.health.Dissent[eps[i].name] = r.err.Error()
 				c.mu.Unlock()
@@ -526,13 +551,66 @@ func (c *Client) LogsUnion(ctx context.Context, from, to uint64, end common.Hash
 			}
 		}
 	}
-	if !served {
+	switch {
+	case served:
+	case limited && !mismatch:
+		return nil, errors.Join(append([]error{fmt.Errorf("rpc: logs [%d,%d]: %w", from, to, errRangeLimit)}, errs...)...)
+	default:
 		return nil, errors.Join(errs...)
 	}
 	slices.SortFunc(out, func(a, b types.Log) int {
 		return cmp.Or(cmp.Compare(a.BlockNumber, b.BlockNumber), cmp.Compare(a.Index, b.Index))
 	})
 	return out, nil
+}
+
+// maxChunks is the most getLogs calls LogsUnion makes to one endpoint for
+// one range.
+const maxChunks = 4
+
+// errRangeLimit is a range no endpoint served for its range limits.
+var errRangeLimit = errors.New("eth_getLogs range limit")
+
+// chunkedLogs runs eth_getLogs over [from, to] on ep, concurrently in
+// chunks of its known range limit. A refused range lowers the limit; a
+// refused filter stops LogsUnion from asking ep again.
+func (c *Client) chunkedLogs(ctx context.Context, ep *endpoint, from, to uint64, addrs []common.Address, topics []common.Hash) ([]types.Log, error) {
+	size := to - from + 1
+	if lim := ep.logRange.Load(); lim > 0 {
+		size = lim
+	}
+	var parts [][]types.Log
+	var errs []error
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	for lo := from; lo <= to; lo += size {
+		hi := min(lo+size-1, to)
+		wg.Go(func() {
+			q := ethereum.FilterQuery{FromBlock: new(big.Int).SetUint64(lo), ToBlock: new(big.Int).SetUint64(hi), Addresses: addrs}
+			if len(topics) > 0 {
+				q.Topics = [][]common.Hash{topics}
+			}
+			logs, err := ethclient.NewClient(ep.rpc).FilterLogs(ctx, q)
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil {
+				switch err = fmt.Errorf("rpc: %s: logs [%d,%d]: %w", ep.name, lo, hi, err); {
+				case rangeLimited(err):
+					ep.limitRange((hi - lo + 1) / 2)
+				case filterLimited(err) && !ep.noLogs.Swap(true) && c.log != nil:
+					c.log.Warn("endpoint refuses the log filter: no longer asked for logs", "event", "logs_filter_refused", "endpoint", ep.name, "error", err.Error())
+				}
+				errs = append(errs, err)
+				return
+			}
+			parts = append(parts, logs)
+		})
+	}
+	wg.Wait()
+	if len(errs) > 0 {
+		return nil, errs[0]
+	}
+	return slices.Concat(parts...), nil
 }
 
 // Aggregate runs Multicall3 aggregate3 at the pinned block, in batches of at

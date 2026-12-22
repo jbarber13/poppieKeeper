@@ -132,9 +132,15 @@ func send(ctx context.Context, out chan<- Batch, b Batch) error {
 // is not reached yet (or the range was just narrowed).
 func (f *Follower) step(ctx context.Context, cur state.Cursor) (b *Batch, more bool, err error) {
 	from := cur.Number + 1
+	t, timing := time.Now(), []any{}
+	lap := func(name string) { timing = append(timing, name+"_ms", time.Since(t).Milliseconds()); t = time.Now() }
+	defer func() {
+		f.c.debug("follower step", append(timing, "from", from, "rng", f.rng, "err", fmt.Sprint(err))...)
+	}()
 	var at issuer.Block
 	if cur.Hash != (common.Hash{}) {
 		blk, err := f.c.BlockAt(ctx, cur.Number)
+		lap("cursor")
 		if err != nil {
 			return nil, false, err
 		}
@@ -144,6 +150,7 @@ func (f *Follower) step(ctx context.Context, cur state.Cursor) (b *Batch, more b
 		at = blk
 	}
 	safe, err := f.c.SafeAt(ctx, f.depth)
+	lap("safe")
 	if err != nil {
 		return nil, false, err
 	}
@@ -161,6 +168,7 @@ func (f *Follower) step(ctx context.Context, cur state.Cursor) (b *Batch, more b
 	}
 	to := min(from+f.rng-1, safe.Number)
 	end, err := f.c.BlockAt(ctx, to)
+	lap("end")
 	if err != nil {
 		return nil, false, err
 	}
@@ -170,8 +178,10 @@ func (f *Follower) step(ctx context.Context, cur state.Cursor) (b *Batch, more b
 	} else {
 		logs, err = f.c.Logs(ctx, from, to, f.addrs, f.topics)
 	}
+	lap("logs")
 	if err != nil {
-		if rangeLimited(err) && f.rng > 1 {
+		// LogsUnion has classified its endpoints' refusals.
+		if (errors.Is(err, errRangeLimit) || !f.union && rangeLimited(err)) && f.rng > 1 {
 			f.rng /= 2
 			return nil, true, nil
 		}
@@ -196,7 +206,9 @@ func (f *Follower) step(ctx context.Context, cur state.Cursor) (b *Batch, more b
 			kept = append(kept, l)
 		}
 	}
-	if err := f.fillTimes(ctx, kept); err != nil {
+	err = f.fillTimes(ctx, kept)
+	lap("times")
+	if err != nil {
 		return nil, false, err
 	}
 	return &Batch{From: from, Block: end, Logs: kept, Synced: to == safe.Number}, to < safe.Number, nil
@@ -229,10 +241,10 @@ func (f *Follower) fillTimes(ctx context.Context, logs []types.Log) error {
 }
 
 // rangeLimited reports an eth_getLogs error that asks for a narrower range
-// or fewer results (not a rate limit).
+// or fewer results (not a rate limit, nor a node behind the range end).
 func rangeLimited(err error) bool {
 	m := strings.ToLower(err.Error())
-	if strings.Contains(m, "rate limit") || strings.Contains(m, "429") {
+	if strings.Contains(m, "rate limit") || strings.Contains(m, "429") || strings.Contains(m, "beyond current head") {
 		return false
 	}
 	for _, s := range []string{"range", "exceed", "more than", "too many", "too large", "response size"} {
@@ -241,4 +253,11 @@ func rangeLimited(err error) bool {
 		}
 	}
 	return false
+}
+
+// filterLimited reports an eth_getLogs error refusing the number of
+// addresses in the filter.
+func filterLimited(err error) bool {
+	m := strings.ToLower(err.Error())
+	return strings.Contains(m, "addresses") && (strings.Contains(m, "maximum") || strings.Contains(m, "too many") || strings.Contains(m, "limit"))
 }

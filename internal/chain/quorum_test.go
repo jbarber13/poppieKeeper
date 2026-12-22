@@ -2,14 +2,17 @@ package chain
 
 import (
 	"context"
+	"math/big"
 	"net/http/httptest"
 	"testing"
 	"time"
 
 	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/stretchr/testify/require"
 
+	"github.com/oku-trade/poppie/internal/issuer"
 	"github.com/oku-trade/poppie/internal/profile"
 	"github.com/oku-trade/poppie/internal/state"
 )
@@ -259,6 +262,123 @@ func TestLogsUnion(t *testing.T) {
 	c = mustQuorum(t, dead, fork)
 	_, err = c.LogsUnion(context.Background(), 90, 100, blockHash(100), nil, nil)
 	require.ErrorIs(t, err, ErrLogMismatch)
+}
+
+// With no endpoint serving, a disagreement on the range end fails the
+// monitor's step (M-86) even when another endpoint refused the range.
+func TestFollowerUnionMismatchIsNotARangeLimit(t *testing.T) {
+	c, p, err := quorumOf(t, nil, &fakeNode{head: 105, limit: 5}, &fakeNode{head: 105, logsErr: "upstream timeout"}, &fakeNode{head: 105, salt: "x"})
+	require.NoError(t, err)
+	p.Follower.StartBlock = 1
+	fl := NewFollower(c, p)
+	fl.Monitor(10, time.Millisecond)
+	_, _, err = fl.step(context.Background(), state.Cursor{})
+	require.ErrorIs(t, err, ErrLogMismatch)
+}
+
+// limitedQuorum is the live instance-C shape: rpc0 accepts at most 10
+// blocks a getLogs, rpc1 serves anything, rpc2 refuses a filter of more
+// than 10 addresses; the monitor's follower filters 12 addresses.
+func limitedQuorum(t *testing.T) (*Follower, []*fakeNode) {
+	t.Helper()
+	nodes := []*fakeNode{{head: 1610, limit: 10}, {head: 1610}, {head: 1610, maxAddrs: 10}}
+	c, p, err := quorumOf(t, nil, nodes...)
+	require.NoError(t, err)
+	addrs := make([]common.Address, 12)
+	for i := range addrs {
+		addrs[i] = common.BigToAddress(big.NewInt(int64(i + 1)))
+	}
+	fl := NewFollower(c, p, issuer.Filter{Addresses: addrs, Topics: []common.Hash{{1}}})
+	fl.Monitor(10, time.Millisecond)
+	return fl, nodes
+}
+
+func getLogs(nodes []*fakeNode) (calls, rejected []int) {
+	for _, n := range nodes {
+		n.mu.Lock()
+		r := 0
+		for _, g := range n.ranges {
+			if (n.limit > 0 && g[1]-g[0]+1 > n.limit) || n.maxAddrs > 0 {
+				r++
+			}
+		}
+		calls, rejected = append(calls, len(n.ranges)), append(rejected, r)
+		n.mu.Unlock()
+	}
+	return calls, rejected
+}
+
+// 600 blocks behind, the monitor reaches the safe block in one step: an
+// endpoint that refuses the range or the filter does not hold the union
+// back while another serves it.
+func TestFollowerUnionCatchesUpPastLimitedEndpoints(t *testing.T) {
+	fl, nodes := limitedQuorum(t)
+	cur := state.Cursor{Number: 1000, Hash: blockHash(1000)}
+	steps := 0
+	for ; cur.Number < 1600 && steps < 20; steps++ {
+		b, _, err := fl.step(context.Background(), cur)
+		require.NoError(t, err)
+		if b != nil {
+			cur = state.Cursor{Number: b.Block.Number, Hash: b.Block.Hash}
+		}
+	}
+	require.EqualValues(t, 1600, cur.Number)
+	require.Equal(t, 1, steps)
+	b, _, err := fl.step(context.Background(), cur)
+	require.NoError(t, err)
+	require.True(t, b.Synced)
+	calls, _ := getLogs(nodes)
+	require.Equal(t, []int{1, 1, 1}, calls, "the idle step reads no logs")
+}
+
+// Tracking the head 20 blocks a step, an endpoint that refused 20 blocks
+// is asked in chunks within the range it accepts (never again at a size it
+// refused), and the logs only it returns are still in the union.
+func TestFollowerUnionRemembersEndpointRange(t *testing.T) {
+	fl, nodes := limitedQuorum(t)
+	only := rpcLog(1755, 0, 1)
+	only["transactionHash"] = common.Hash{7}
+	nodes[0].logs = []map[string]any{only}
+	cur := state.Cursor{Number: 1600, Hash: blockHash(1600)}
+	var logs []types.Log
+	for range 10 {
+		for _, n := range nodes {
+			n.mu.Lock()
+			n.head += 20
+			n.mu.Unlock()
+		}
+		b, _, err := fl.step(context.Background(), cur)
+		require.NoError(t, err)
+		require.Equal(t, cur.Number+20, b.Block.Number, "the whole range each step")
+		cur = state.Cursor{Number: b.Block.Number, Hash: b.Block.Hash}
+		logs = append(logs, b.Logs...)
+	}
+	require.Len(t, logs, 1)
+	require.Equal(t, common.Hash{7}, logs[0].TxHash)
+	calls, rejected := getLogs(nodes)
+	require.Equal(t, []int{1, 0, 1}, rejected, "rpc0 refused 20 blocks once; rpc2 refused the filter once")
+	require.Equal(t, []int{1 + 2*9, 10, 1}, calls)
+
+	// 100 blocks behind with rpc1 down: no more than maxChunks calls a range
+	// to rpc0, so the range narrows until it serves.
+	for _, n := range nodes {
+		n.mu.Lock()
+		n.head += 100
+		n.down = n == nodes[1]
+		n.mu.Unlock()
+	}
+	batches := 0
+	for steps := 0; cur.Number < 1900 && steps < 30; steps++ {
+		b, _, err := fl.step(context.Background(), cur)
+		require.NoError(t, err)
+		if b != nil {
+			cur, batches = state.Cursor{Number: b.Block.Number, Hash: b.Block.Hash}, batches+1
+		}
+	}
+	require.EqualValues(t, 1900, cur.Number)
+	after, rejectedAfter := getLogs(nodes)
+	require.Equal(t, rejected, rejectedAfter)
+	require.LessOrEqual(t, after[0]-calls[0], maxChunks*batches)
 }
 
 // K-72: the log endpoint must hold the block the read quorum agreed on as
