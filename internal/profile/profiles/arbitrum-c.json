@@ -15,8 +15,8 @@
     "sequencer_grace": "20m",
     "max_head_lag": "2m",
     "max_future_skew": "30s",
-    "balance_floor_wei": "5000000000000000",
-    "balance_warn_wei": "5000000000000000"
+    "balance_floor_wei": "2500000000000000",
+    "balance_warn_wei": "2500000000000000"
   },
   "sender": {
     "gas_buffer_bps": 2000,

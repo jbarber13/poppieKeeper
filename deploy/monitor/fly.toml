@@ -1,0 +1,42 @@
+# Poppie monitor, Arbitrum test instance C. One machine, one volume, no public ports.
+# Deploy from the repo root:
+#   fly deploy . -c deploy/monitor/fly.toml --dockerfile deploy/monitor/Dockerfile --build-arg VERSION=$(git describe --always --dirty)
+# Secrets: POPPIE_RPC_URLS, POPPIE_LOG_RPC_URL, POPPIE_DISCORD_WEBHOOK, POPPIE_FREEZE_GUARDIAN_KEY (no keeper key: the monitor refuses one).
+# First start needs the cursor: fly ssh console -C "/monitor state init --from-head --ack-bootstrap" (the machine restarts into it).
+app = "poppie-arb-monitor"
+primary_region = "iad"
+kill_signal = "SIGTERM"
+kill_timeout = 60
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  POPPIE_PROFILE = "arbitrum-c"
+  POPPIE_STATE_DIR = "/data"
+  POPPIE_LISTEN = ":8080"
+
+[mounts]
+  source = "monitor_data"
+  destination = "/data"
+
+[[services]]
+  internal_port = 8080
+  protocol = "tcp"
+  auto_stop_machines = "off"
+  auto_start_machines = false
+  min_machines_running = 1
+
+[checks]
+  [checks.healthz]
+    type = "http"
+    port = 8080
+    path = "/healthz"
+    method = "GET"
+    interval = "60s"
+    timeout = "5s"
+    grace_period = "5m"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "256mb"
