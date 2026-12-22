@@ -258,7 +258,7 @@ func (n *node) set(f func()) { n.mu.Lock(); f(); n.mu.Unlock() }
 func TestWatcherPinAndReorg(t *testing.T) {
 	exp, addrs := rowExpect(t)
 	require.EqualValues(t, 20, exp.Profile.Follower.PinDepth)
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	n := &node{id: exp.Profile.ChainID, head: 100, fork: 1 << 62, from: addrs["$devWallet"]}
 	srv := httptest.NewServer(n)
