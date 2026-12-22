@@ -44,8 +44,9 @@ const placeholder = "http://rpc.invalid/"
 // Endpoints are the RPC URLs (secrets: they may carry API keys).
 type Endpoints struct {
 	// Reads is the read quorum (K-71): pinned reads and receipts need a
-	// strict majority of identical answers. Reads[0] also sends
-	// transactions and answers node-local queries (nonce, gas, base fee).
+	// strict majority of identical answers. Transactions go to all of
+	// them; node-local queries (nonce, gas, base fee) to the first that
+	// answers, in order.
 	Reads []string
 	// Logs serves eth_getLogs (K-72; "": Reads[0]).
 	Logs string
@@ -181,7 +182,7 @@ func (c *Client) ChainID() *big.Int { return new(big.Int).Set(c.chainID) }
 // Quorum reports the read endpoint count and the agreement a read needs.
 func (c *Client) Quorum() (endpoints, needed int) { return len(c.reads), c.quorum }
 
-// primary sends transactions and answers node-local queries.
+// primary is the first read endpoint.
 func (c *Client) primary() *rpc.Client { return c.reads[0].rpc }
 
 // header is the part of a block the keeper uses, with the hash as the node

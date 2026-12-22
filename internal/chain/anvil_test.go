@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"math/big"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"strings"
@@ -46,6 +48,7 @@ var (
 type node struct {
 	t      *testing.T
 	ctx    context.Context
+	url    string
 	rpc    *rpc.Client
 	p      *profile.Profile
 	c      *Client
@@ -81,7 +84,7 @@ func startNode(t *testing.T) *node {
 	rc, err := rpc.Dial(url)
 	require.NoError(t, err)
 	t.Cleanup(rc.Close)
-	n := &node{t: t, ctx: ctx, rpc: rc, admin: common.HexToAddress(anvilAdmin)}
+	n := &node{t: t, ctx: ctx, url: url, rpc: rc, admin: common.HexToAddress(anvilAdmin)}
 	n.keeper, err = NewLocal(keeperKey)
 	require.NoError(t, err)
 
@@ -214,7 +217,7 @@ func (n *node) pin() issuer.Block {
 
 func (n *node) sender(wait, poll time.Duration) *Sender {
 	n.t.Helper()
-	s, err := newSender(n.ctx, n.c, n.keeper, n.p, wait, poll, false)
+	s, err := newSender(n.ctx, n.c, n.keeper, n.p, wait, poll)
 	require.NoError(n.t, err)
 	return s
 }
@@ -339,6 +342,36 @@ func TestAnvilPushAndPauseLand(t *testing.T) {
 	require.Equal(t, n0+2, latest)
 }
 
+// One of three endpoints accepts every request and never answers: a
+// transaction is not held up until that endpoint's 20 s timeout.
+func TestAnvilHungEndpointDoesNotDelaySend(t *testing.T) {
+	n := startNode(t)
+	n.adminSetPrice(assetA, e18(100))
+	hung := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID     json.RawMessage
+			Method string
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req.Method != "eth_chainId" {
+			<-r.Context().Done()
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": hexutil.Uint64(n.p.ChainID)})
+	}))
+	t.Cleanup(hung.Close)
+	c, err := Dial(n.ctx, Endpoints{Reads: []string{n.url, n.url + "/", hung.URL}}, n.p)
+	require.NoError(t, err)
+	t.Cleanup(c.Close)
+	s, err := newSender(n.ctx, c, n.keeper, n.p, time.Second, 100*time.Millisecond)
+	require.NoError(t, err)
+	start := time.Now()
+	r, err := s.Submit(n.ctx, n.push([]common.Address{assetA}, e18(101)))
+	require.NoError(t, err)
+	require.Equal(t, []common.Address{assetA}, r.Priced)
+	require.Less(t, time.Since(start), 10*time.Second)
+}
+
 // A guard revert names the asset; the caller drops it and the rest lands.
 func TestAnvilGuardRevertNamesAsset(t *testing.T) {
 	n := startNode(t)
@@ -360,7 +393,7 @@ func TestAnvilGuardRevertNamesAsset(t *testing.T) {
 	// Not the keeper: a revert without an asset.
 	other, err := NewLocal("ac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80")
 	require.NoError(t, err)
-	s2, err := newSender(n.ctx, n.c, other, n.p, time.Second, 100*time.Millisecond, false)
+	s2, err := newSender(n.ctx, n.c, other, n.p, time.Second, 100*time.Millisecond)
 	require.NoError(t, err)
 	_, err = s2.Submit(n.ctx, n.push([]common.Address{assetA}, e18(100.6)))
 	require.ErrorAs(t, err, &rev)
@@ -387,7 +420,7 @@ func TestAnvilStartupWaitsForPendingNonce(t *testing.T) {
 	n.call(nil, "evm_setAutomine", false)
 	n.signTransfer(0, big.NewInt(10e9))
 
-	_, err := newSender(n.ctx, n.c, n.keeper, n.p, 300*time.Millisecond, 50*time.Millisecond, false)
+	_, err := newSender(n.ctx, n.c, n.keeper, n.p, 300*time.Millisecond, 50*time.Millisecond)
 	require.ErrorContains(t, err, "1 pending transaction(s) (nonce 0, pending 1)")
 
 	go func() { time.Sleep(300 * time.Millisecond); _ = n.rpc.Call(nil, "evm_mine") }()

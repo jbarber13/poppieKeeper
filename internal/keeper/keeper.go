@@ -134,7 +134,7 @@ func New(ctx context.Context, d Deps) (*Keeper, error) {
 	if s := d.Signer.Address(); !p.AllowsKeeper(s) || r.Keeper != s {
 		return nil, fmt.Errorf("keeper mismatch: signer %s, profile keeper %s (standby %v), oracle keeper() %s", s.Hex(), p.ExpectedKeeper.Hex(), p.StandbyKeepers, r.Keeper.Hex())
 	}
-	if k.sender, err = chain.NewSender(ctx, d.Client, d.Signer, p); err != nil {
+	if k.sender, err = chain.NewBroadcastSender(ctx, d.Client, d.Signer, p); err != nil {
 		return nil, err
 	}
 	now := k.now()

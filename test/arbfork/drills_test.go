@@ -257,8 +257,8 @@ func TestDrillRPCOutage(t *testing.T) {
 	eventually(t, "pause after the quorum is back", r.paused)
 }
 
-// TestDrillPrimaryDown (Monitor.md 2.2): the first endpoint (the keeper's
-// primary: sends, logs, nonces) is dead. Logs come from the others and the
+// TestDrillPrimaryDown (Monitor.md 2.2): the first endpoint (the
+// default log endpoint, asked first for nonces) is dead. Logs come from the others and the
 // pause is broadcast to them: a trigger is detected, frozen, and lands.
 func TestDrillPrimaryDown(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())

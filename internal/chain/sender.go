@@ -5,9 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
-	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -74,25 +72,18 @@ type Sender struct {
 	oracle common.Address
 	nonce  uint64
 	poll   time.Duration
-	// all: broadcast to every read endpoint, and ask the next endpoint
-	// when one fails a node-local query (the freeze senders).
-	all bool
-}
-
-// NewSender reads the signer's nonce. If a transaction is pending (pending
-// nonce above latest) it waits a bounded time for it to land, then fails.
-func NewSender(ctx context.Context, c *Client, s Signer, p *profile.Profile) (*Sender, error) {
-	return newSender(ctx, c, s, p, pendingWait, time.Second, false)
 }
 
 // NewBroadcastSender is a sender that broadcasts every transaction to every
-// read endpoint and does not depend on the first one (Monitor.md 2.2).
+// read endpoint and does not depend on the first one (Monitor.md 2.2). It
+// reads the signer's nonce. If a transaction is pending (pending nonce above
+// latest) it waits a bounded time for it to land, then fails.
 func NewBroadcastSender(ctx context.Context, c *Client, s Signer, p *profile.Profile) (*Sender, error) {
-	return newSender(ctx, c, s, p, pendingWait, time.Second, true)
+	return newSender(ctx, c, s, p, pendingWait, time.Second)
 }
 
-func newSender(ctx context.Context, c *Client, s Signer, p *profile.Profile, wait, poll time.Duration, all bool) (*Sender, error) {
-	x := &Sender{c: c, signer: s, cfg: p.Sender, oracle: p.Oracle, poll: poll, all: all}
+func newSender(ctx context.Context, c *Client, s Signer, p *profile.Profile, wait, poll time.Duration) (*Sender, error) {
+	x := &Sender{c: c, signer: s, cfg: p.Sender, oracle: p.Oracle, poll: poll}
 	deadline := time.Now().Add(wait)
 	for {
 		latest, err := x.nonceAt(ctx, "latest")
@@ -182,16 +173,16 @@ func (x *Sender) sync(ctx context.Context) error {
 	return nil
 }
 
-// local runs a node-local query on the primary or, broadcasting, on the
-// first endpoint that answers (a revert is an answer).
+// local runs a node-local query on the first endpoint that answers (a revert
+// is an answer).
 func (x *Sender) local(ctx context.Context, f func(context.Context, *rpc.Client) error) error {
-	if !x.all {
-		return f(ctx, x.c.primary())
-	}
 	var errs []error
 	for _, ep := range x.c.reads {
 		ectx, done := x.c.endpointCtx(ctx)
-		err := f(ectx, ep.rpc)
+		err := ep.check(ectx, x.c.chainID, x.c.profile)
+		if err == nil {
+			err = f(ectx, ep.rpc)
+		}
 		done()
 		if err == nil || revertOf(err) != nil {
 			return err
@@ -266,31 +257,30 @@ func (x *Sender) broadcast(ctx context.Context, call Call, nonce, gas uint64, pr
 	return tx, nil
 }
 
-// send sends raw on the primary or, broadcasting, on every read endpoint:
-// one that accepts it (or already knows it) is enough.
+// send sends raw on every read endpoint and returns once one accepts it (or
+// already knows it): a hung endpoint does not delay the receipt poll.
 func (x *Sender) send(ctx context.Context, raw []byte) error {
-	eps := []*endpoint{x.c.reads[0]}
-	if x.all {
-		eps = x.c.reads
-	}
-	errs := make([]error, len(eps))
-	var wg sync.WaitGroup
-	for i, ep := range eps {
-		wg.Go(func() {
+	ch := make(chan error, len(x.c.reads))
+	for _, ep := range x.c.reads {
+		go func() {
 			ectx, done := x.c.endpointCtx(ctx)
 			defer done()
 			var hash common.Hash
-			if err := ep.rpc.CallContext(ectx, &hash, "eth_sendRawTransaction", hexutil.Bytes(raw)); err != nil && !alreadyKnown(err) {
-				errs[i] = fmt.Errorf("%s: %w", ep.name, err)
+			err := ep.rpc.CallContext(ectx, &hash, "eth_sendRawTransaction", hexutil.Bytes(raw))
+			if err != nil && !alreadyKnown(err) {
+				ch <- fmt.Errorf("%s: %w", ep.name, err)
+				return
 			}
-		})
+			ch <- nil
+		}()
 	}
-	wg.Wait()
-	if slices.Contains(errs, nil) {
-		return nil
-	}
-	if len(errs) == 1 {
-		return errors.Unwrap(errs[0])
+	var errs []error
+	for range x.c.reads {
+		err := <-ch
+		if err == nil {
+			return nil
+		}
+		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
 }
