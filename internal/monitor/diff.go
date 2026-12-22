@@ -78,6 +78,9 @@ func Priced(t time.Time) bool {
 type Differ struct {
 	Exp  *Expect
 	Call issuer.Caller
+	// Incident reports a hub's freeze incident open, or closed within the
+	// scan lag: its P1 pause is expected (nil: none is).
+	Incident func(hub common.Address, now time.Time) bool
 }
 
 type read struct {
@@ -90,11 +93,12 @@ type read struct {
 }
 
 type diff struct {
-	e     *Expect
-	at    issuer.Block
-	out   []Finding
-	reads []read
-	stale []staleAsset
+	e        *Expect
+	at       issuer.Block
+	incident func(hub common.Address, now time.Time) bool
+	out      []Finding
+	reads    []read
+	stale    []staleAsset
 }
 
 func (d *diff) add(id string, sev Severity, trig Kind, c common.Address, subject, expected, actual, reason string) {
@@ -132,7 +136,7 @@ func (d *diff) uEq(id string, sev Severity, c common.Address, item, sig string, 
 func (df *Differ) Diff(ctx context.Context, at issuer.Block, now time.Time, multicallAddr common.Address, balanceFloor, balanceWarn *big.Int) ([]Finding, error) {
 	e := df.Exp
 	m := e.M
-	d := &diff{e: e, at: at}
+	d := &diff{e: e, at: at, incident: df.Incident}
 	o, ad, r, p1 := m.Oracle.Address, m.Oracle.Adapter, m.Router, m.P1.Address
 
 	d.addrEq("M-17", AutoFreeze, F2, o, "oracle.admin", "admin()", m.Roles.OracleAdmin)
@@ -283,7 +287,7 @@ func (d *diff) hub(h Hub, now time.Time) {
 			d.add("M-68", Page, None, p1, n+" P1 configured", "true", "false", "")
 			return
 		}
-		if until := w.u(4); until > uint64(now.Unix()) {
+		if until := w.u(4); until > uint64(now.Unix()) && (d.incident == nil || !d.incident(hub, now)) {
 			d.add("M-68", Page, None, p1, n+" P1 paused", "not paused (no open incident)", fmt.Sprintf("paused until %d", until), "")
 		}
 		for _, c := range []struct {

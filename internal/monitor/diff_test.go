@@ -207,12 +207,51 @@ var tradingNow = time.Date(2026, 12, 16, 19, 0, 0, 0, time.UTC)
 
 func runDiff(t *testing.T, over map[string][]byte, now time.Time) []Finding {
 	t.Helper()
+	return runDiffWith(t, over, now, nil)
+}
+
+// runDiffWith runs the diff with the incident view of a watcher holding frz.
+func runDiffWith(t *testing.T, over map[string][]byte, now time.Time, frz Freezer) []Finding {
+	t.Helper()
 	e := fixtureExpect(t, nil)
 	w := &world{e: e, now: now, over: over}
-	fs, err := (&Differ{Exp: e, Call: routes{w}}).Diff(context.Background(), issuer.Block{Number: 1, Time: now}, now,
+	df := &Differ{Exp: e, Call: routes{w}}
+	if frz != nil {
+		df.Incident = (&Watcher{d: Deps{Exp: e, Freezer: frz}}).incident
+	}
+	fs, err := df.Diff(context.Background(), issuer.Block{Number: 1, Time: now}, now,
 		common.HexToAddress("0xca11"), big.NewInt(5e15), big.NewInt(5e15))
 	require.NoError(t, err)
 	return fs
+}
+
+// A paused hub pages M-68 unless the freeze service has an incident open for
+// it, or closed within the scan lag (POP-129).
+func TestDiffPausedHubIncident(t *testing.T) {
+	e := fixtureExpect(t, nil)
+	hub, p1 := e.M.Hubs[0].Address, e.M.P1.Address.Hex()
+	paused := map[string][]byte{"cfg(address)@" + p1: ws(1, 0, 0, 3600, uint64(tradingNow.Unix()+3600), 0, 10000000, 0, 0)}
+	other := common.HexToAddress("0xbeef")
+	for name, c := range map[string]struct {
+		frz  Freezer
+		page bool
+	}{
+		"no freezer":           {nil, true},
+		"no incident":          {&fakeFreezer{}, true},
+		"open incident":        {&fakeFreezer{st: FreezeState{Incidents: map[common.Address]Incident{hub: {Opened: tradingNow}}}}, false},
+		"closed in the window": {&fakeFreezer{st: FreezeState{Closed: map[common.Address]time.Time{hub: tradingNow.Add(-5 * time.Second)}}}, false},
+		"closed before":        {&fakeFreezer{st: FreezeState{Closed: map[common.Address]time.Time{hub: tradingNow.Add(-time.Hour)}}}, true},
+		"another hub's":        {&fakeFreezer{st: FreezeState{Incidents: map[common.Address]Incident{other: {Opened: tradingNow}}}}, true},
+	} {
+		fs := runDiffWith(t, paused, tradingNow, c.frz)
+		if !c.page {
+			require.Empty(t, fs, name)
+			continue
+		}
+		require.Len(t, fs, 1, name)
+		require.Equal(t, want{"M-68", Page, None}, want{fs[0].ID, fs[0].Sev, fs[0].Trigger}, name)
+		require.Contains(t, fs[0].Subject, "P1 paused", name)
+	}
 }
 
 func TestDiffClean(t *testing.T) {

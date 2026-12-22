@@ -79,6 +79,7 @@ func New(ctx context.Context, d Deps) (*Watcher, error) {
 	}
 	w := &Watcher{d: d, st: st, dec: NewDecoder(d.Exp), differ: &Differ{Exp: d.Exp, Call: d.Client}, started: d.Now(),
 		txs: map[common.Hash]chain.Tx{}, hb: httpx.New("heartbeat", 10*time.Second, 1)}
+	w.differ.Incident = w.incident
 	w.dec.Actions = st.Actions
 	w.dec.Paused = w.paused
 	if len(st.Checkpoints) == 0 {
