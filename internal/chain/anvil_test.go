@@ -374,7 +374,7 @@ func TestAnvilHungEndpointDoesNotDelaySend(t *testing.T) {
 		limit time.Duration
 	}{
 		{"last", []string{n.url, n.url + "/", hung.URL}, assetA, 10 * time.Second},
-		{"first", []string{hung.URL, n.url, n.url + "/"}, assetB, 40 * time.Second},
+		{"first", []string{hung.URL, n.url, n.url + "/"}, assetB, 50 * time.Second},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, err := Dial(n.ctx, Endpoints{Reads: tc.reads}, n.p)

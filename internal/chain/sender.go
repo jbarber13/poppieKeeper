@@ -23,7 +23,8 @@ const (
 	pendingWait = 2 * time.Minute
 	// localTimeout bounds one endpoint's answer to a node-local query: a
 	// send makes three in turn, and a D21 pause must land within seconds.
-	localTimeout = 3 * time.Second
+	// A slow estimate on a lone endpoint must still fit.
+	localTimeout = 5 * time.Second
 	// lagWait is how long a nonce below the confirmed one is polled again
 	// before it is taken as a reorg.
 	lagWait = 3 * time.Second
