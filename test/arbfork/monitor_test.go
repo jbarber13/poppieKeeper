@@ -38,7 +38,7 @@ func (f *freezer) Freeze(_ context.Context, t monitor.Trigger) {
 	f.mu.Unlock()
 }
 
-func (f *freezer) Release(common.Address) {}
+func (f *freezer) Release(common.Address) []common.Hash { return nil }
 
 func (f *freezer) State() monitor.FreezeState { return monitor.FreezeState{} }
 

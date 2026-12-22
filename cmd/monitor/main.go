@@ -163,9 +163,6 @@ func newFreeze(ctx context.Context, guardianKey, capsKey string, p *profile.Prof
 	for _, s := range signers {
 		keys = append(keys, s.Address())
 	}
-	if err := freeze.CheckKeys(keys, p.ExpectedKeeper, exp.M); err != nil {
-		return nil, err
-	}
 	// Three broadcasts of 10 s: no receipt within 30 s pages M-87.
 	sp := *p
 	sp.Sender.ConfirmTimeout = profile.Duration{Duration: 10 * time.Second}
@@ -181,13 +178,17 @@ func newFreeze(ctx context.Context, guardianKey, capsKey string, p *profile.Prof
 	if len(senders) == 2 {
 		caps = senders[1]
 	}
+	s, err := freeze.New(ctx, freeze.ConfigOf(exp, p.ExpectedKeeper), client, senders[0], caps, router.Events, log, time.Now)
+	if err != nil {
+		return nil, err
+	}
 	for _, k := range keys {
 		if !exp.FreezeKey(k) {
 			exp.C.FreezeKeys = append(exp.C.FreezeKeys, k)
 		}
 	}
 	exp.C.GuardianKeys = append(exp.C.GuardianKeys, keys[0])
-	return freeze.New(ctx, freeze.ConfigOf(exp.M, exp.C.Governor), client, senders[0], caps, router.Events, log, time.Now)
+	return s, nil
 }
 
 func stateCmd(ctx context.Context, args []string, cfg *config.Config, p *profile.Profile, exp *monitor.Expect, store *monitor.Store, out io.Writer) error {

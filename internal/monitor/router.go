@@ -69,8 +69,9 @@ type Trigger struct {
 // Freezer acts on triggers (POP-127). No method blocks.
 type Freezer interface {
 	Freeze(ctx context.Context, t Trigger)
-	// Release stops the renewals for hub: HubUnpaused seen (M-61).
-	Release(hub common.Address)
+	// Release stops the renewals for hub: HubUnpaused seen (M-61). It
+	// returns the trigger transactions the closed incident absorbed.
+	Release(hub common.Address) []common.Hash
 	// State is the freeze state to persist with the watcher's.
 	State() FreezeState
 }

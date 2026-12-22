@@ -124,7 +124,9 @@ var Catalogue = []Row{
 	{ID: "M-55", Role: RoleGovernor, Event: roleGranted, Sev: Page, Runbook: "R6, R21", Expected: noIntent},
 	{ID: "M-55", Role: RoleGovernor, Event: roleRevoked, Sev: Page, Runbook: "R6, R21", Eval: revoked},
 
-	{ID: "M-60", Role: RoleP1, Event: "HubPaused(address indexed hub,uint40 until)", Sev: Page, Runbook: "R15", Expected: "a pause only by a freeze key (logged)"},
+	{ID: "M-60", Role: RoleP1, Event: "HubPaused(address indexed hub,uint40 until)", Sev: Page, Runbook: "R15", Eval: func(e *Event) (Verdict, bool) {
+		return Verdict{Sev: Page, Target: e.addr("hub"), Expected: "a pause only by a freeze key with an open incident (logged)"}, true
+	}},
 	{ID: "M-61", Role: RoleP1, Event: "HubUnpaused(address indexed hub)", Sev: Page, Runbook: "R15, R3", Eval: func(e *Event) (Verdict, bool) {
 		return Verdict{Sev: Page, Target: e.addr("hub"), Reason: "closes the freeze renewals for this hub"}, true
 	}},

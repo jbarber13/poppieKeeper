@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -97,8 +98,11 @@ type fakeFreezer struct {
 }
 
 func (f *fakeFreezer) Freeze(_ context.Context, t Trigger) { f.triggers = append(f.triggers, t) }
-func (f *fakeFreezer) Release(hub common.Address)          { f.released = append(f.released, hub) }
 func (f *fakeFreezer) State() FreezeState                  { return f.st }
+func (f *fakeFreezer) Release(hub common.Address) []common.Hash {
+	f.released = append(f.released, hub)
+	return f.st.Incidents[hub].Triggers
+}
 
 // The freezer gets the asset and t0 of an F1-fallback trigger, a Release on
 // HubUnpaused (M-61), and its state is saved; a P1 pause by a freeze key is
@@ -111,7 +115,8 @@ func TestWatcherFreezer(t *testing.T) {
 	var logs bytes.Buffer
 	now := func() time.Time { return time.Unix(1_800_000_000, 0) }
 	hub := addrs["$hub"]
-	frz := &fakeFreezer{st: FreezeState{Incidents: map[common.Address]Incident{hub: {Opened: now()}}}}
+	absorbed := common.HexToHash("0xab")
+	frz := &fakeFreezer{st: FreezeState{Incidents: map[common.Address]Incident{hub: {Opened: now(), Triggers: []common.Hash{absorbed}}}}}
 	w := &Watcher{d: Deps{Exp: exp, Store: store, Router: NewRouter(slog.New(slog.NewJSONHandler(&logs, nil)), "c", nil, now), Now: now,
 		Freezer: frz, Log: slog.New(slog.NewJSONHandler(&logs, nil))}, st: st, dec: NewDecoder(exp), txs: map[common.Hash]chain.Tx{}}
 	w.dec.Paused = func(context.Context, common.Address, common.Hash) (bool, error) { return false, nil }
@@ -126,24 +131,31 @@ func TestWatcherFreezer(t *testing.T) {
 	byOther := ev(addrs["$p1"], "HubPaused(address indexed,uint40)", []any{"$hub", "1800086400"}, "0x03", addrs["$other"])
 	unpaused := ev(addrs["$p1"], "HubUnpaused(address indexed)", []any{"$hub"}, "0x04", addrs["$devWallet"])
 	w.Handle(context.Background(), chain.Batch{Block: issuer.Block{Number: 10, Hash: common.HexToHash("0x0a")}, Logs: []types.Log{forced, byKey, byOther, unpaused}})
+	saved, err := store.Load()
+	require.NoError(t, err)
+	require.Contains(t, saved.Freeze.Incidents, hub)
+	// A freeze key's pause with no open incident for the hub: a stolen key pages (Monitor.md 5.10).
+	frz.st = FreezeState{}
+	stolen := ev(addrs["$p1"], "HubPaused(address indexed,uint40)", []any{"$hub", "1800086400"}, "0x05", addrs["$freeze"])
+	w.Handle(context.Background(), chain.Batch{Block: issuer.Block{Number: 11, Hash: common.HexToHash("0x0b")}, Logs: []types.Log{stolen}})
 
 	require.Len(t, frz.triggers, 1)
 	require.Equal(t, F1Fallback, frz.triggers[0].Kind)
 	require.Equal(t, addrs["$asset"], frz.triggers[0].Target)
 	require.Equal(t, time.Unix(1_799_999_990, 0).UTC(), frz.triggers[0].BlockTime)
 	require.Equal(t, []common.Address{hub}, frz.released)
-	sev := map[string]string{}
+	sev, reason := map[string]string{}, map[string]string{}
 	for _, line := range strings.Split(logs.String(), "\n") {
 		var m map[string]any
 		if json.Unmarshal([]byte(line), &m) == nil && m["msg"] == "finding" {
-			sev[m["tx_hash"].(string)] = m["severity"].(string)
+			sev[m["tx_hash"].(string)], reason[m["tx_hash"].(string)] = m["severity"].(string), fmt.Sprint(m["reason"])
 		}
 	}
 	require.Equal(t, "log", sev[byKey.TxHash.Hex()])
 	require.Equal(t, "page", sev[byOther.TxHash.Hex()])
-	saved, err := store.Load()
-	require.NoError(t, err)
-	require.Contains(t, saved.Freeze.Incidents, hub)
+	require.Equal(t, "page", sev[stolen.TxHash.Hex()])
+	require.Contains(t, reason[stolen.TxHash.Hex()], "no open incident")
+	require.Contains(t, reason[unpaused.TxHash.Hex()], absorbed.Hex(), "M-61 names the absorbed triggers")
 }
 
 // A rescanned log (same tx and index) is routed once; another index is not folded.

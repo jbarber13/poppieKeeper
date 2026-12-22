@@ -61,6 +61,8 @@ type Incident struct {
 	Opened  time.Time `json:"opened"`
 	// PausedUntil is the P1 pause end last read or set; zero before the first pause.
 	PausedUntil time.Time `json:"paused_until,omitzero"`
+	// Triggers are the trigger transactions the incident absorbed, in order.
+	Triggers []common.Hash `json:"triggers,omitempty"`
 }
 
 func (s *State) normalise() {

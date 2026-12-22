@@ -214,10 +214,16 @@ func (w *Watcher) Handle(ctx context.Context, b chain.Batch) {
 		if f.Sev >= Alert {
 			w.attribute(ctx, &f)
 			if f.ID == "M-60" && w.d.Exp.FreezeKey(f.Sender) {
-				f.Sev, f.Reason = Log, "by a freeze key (D21)"
+				if w.incident(f.Target) {
+					f.Sev, f.Reason = Log, "by a freeze key (D21)"
+				} else {
+					f.Reason = join(f.Reason, "by a freeze key with no open incident for this hub: a stolen key? (Monitor.md 5.10, R21)")
+				}
 			}
 			if f.ID == "M-61" && w.d.Freezer != nil {
-				w.d.Freezer.Release(f.Target)
+				if txs := w.d.Freezer.Release(f.Target); len(txs) > 0 {
+					f.Reason = join(f.Reason, fmt.Sprintf("closed incident absorbed triggers %v", txs))
+				}
 			}
 			w.dispatch(ctx, &f)
 			w.diffDue = true
@@ -258,6 +264,14 @@ func (w *Watcher) attribute(ctx context.Context, f *Finding) {
 		sel := hexutil.Encode(tx.Input[:4])
 		f.Call = or(calls[sel], sel)
 	}
+}
+
+func (w *Watcher) incident(hub common.Address) bool {
+	if w.d.Freezer == nil {
+		return false
+	}
+	_, ok := w.d.Freezer.State().Incidents[hub]
+	return ok
 }
 
 // dispatch hands a trigger to the freezer, or notes that none is attached.
