@@ -48,11 +48,7 @@ func TestFreezeInstanceC(t *testing.T) {
 	t.Cleanup(func() { _ = rc.CallContext(context.Background(), new(bool), "evm_revert", snap) })
 	h := &harness{t: t, ctx: ctx, rpc: rc, eth: ethclient.NewClient(rc)}
 
-	p, err := profile.Load("arbitrum-c")
-	require.NoError(t, err)
-	p.Follower.PinDepth = 0
-	exp, err := monitor.Load(p)
-	require.NoError(t, err)
+	p, exp := expC(t, 0)
 	client, err := chain.Dial(ctx, chain.Endpoints{Reads: []string{anvilURL}}, p)
 	require.NoError(t, err)
 	t.Cleanup(client.Close)

@@ -43,8 +43,9 @@ type timingRow struct {
 
 // TestFreezeTiming (POP-128, Monitor.md 5.11 item 4) stages each trigger
 // timingRuns times on a fork of instance C mining every 250 ms, with the
-// profile's pin depth (20) and the real cadences (follower poll 2 s,
-// freeze tick 2 s, receipt poll 1 s), and measures in wall-clock ms from
+// monitor's pin depth (2; the keeper profile keeps 20) and the real
+// cadences (follower poll 1 s, freeze tick 2 s, receipt poll 1 s, read
+// deadline 5 s), and measures in wall-clock ms from
 // the trigger receipt: detect (finding logged), decide, submit and mined
 // (the freeze service's timing record; mined is the receipt seen by the
 // service), total and page (first chat message naming the trigger). Each
@@ -61,6 +62,7 @@ func TestFreezeTiming(t *testing.T) {
 	ctx := context.Background()
 	h, anvilURL := cFork(t, ctx, "--block-time", "0.25")
 	p, exp := expC(t, 20)
+	exp.C.PinDepth = nil // the monitor's default, not the keeper's 20
 	client := dialC(t, ctx, p, anvilURL)
 	m := exp.M
 	dev, o, hub := m.Roles.OracleAdmin, m.Oracle.Address, m.Hubs[0].Address
@@ -247,7 +249,7 @@ func statsOf(v []int64) stats {
 func timingMD(rows []*timingRow) string {
 	var b strings.Builder
 	b.WriteString("# D21 freeze timing (POP-128)\n\n")
-	b.WriteString("Local anvil fork of instance C (block " + MonitorForkBlock + ") mining every 250 ms; profile pin depth 20 (~5 s); follower poll 2 s, " +
+	b.WriteString("Local anvil fork of instance C (block " + MonitorForkBlock + ") mining every 250 ms; monitor pin depth 2 (~0.5 s; keeper profile 20); follower poll 1 s, " +
 		"freeze tick 2 s, receipt poll 1 s; one RPC endpoint, local (~ms). Arbitrum's sequencer and a remote RPC add their latency: these are not " +
 		"production numbers. Wall-clock ms from the trigger receipt seen by the test (anvil block timestamps are whole seconds, not wall time). " +
 		"Stages: detect = finding logged; decide = freeze decision after detection (F1 fallback: includes the 30 s wait for the keeper, budget 35 s); " +

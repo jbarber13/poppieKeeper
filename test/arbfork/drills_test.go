@@ -32,12 +32,14 @@ func cFork(t *testing.T, ctx context.Context, args ...string) (*harness, string)
 	return &harness{t: t, ctx: ctx, rpc: rc, eth: ethclient.NewClient(rc)}, anvilURL
 }
 
+// expC loads C with pin depth pin for the keeper profile and the watcher.
 func expC(t *testing.T, pin uint64) (*profile.Profile, *monitor.Expect) {
 	p, err := profile.Load("arbitrum-c")
 	require.NoError(t, err)
 	p.Follower.PinDepth = pin
 	exp, err := monitor.Load(p)
 	require.NoError(t, err)
+	exp.C.PinDepth = &pin
 	return p, exp
 }
 
@@ -128,7 +130,7 @@ func (o *obs) found(id, sev string) []map[string]any {
 // newWatcher starts a watcher on a fresh store with its cursor at the safe block.
 func newWatcher(t *testing.T, ctx context.Context, exp *monitor.Expect, c *chain.Client, frz monitor.Freezer, o *obs) *monitor.Watcher {
 	store := monitor.OpenStore(t.TempDir(), exp.Profile.Name)
-	head, err := c.Safe(ctx)
+	head, err := c.SafeAt(ctx, exp.C.Pin())
 	require.NoError(t, err)
 	_, err = store.Init(state.Cursor{Number: head.Number, Hash: head.Hash}, "test", "fork", time.Now())
 	require.NoError(t, err)

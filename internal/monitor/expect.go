@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/ethereum/go-ethereum/common"
 
@@ -31,6 +32,38 @@ type Config struct {
 	// ConfigFlags are the hubs' expected EVK config flags (bit 0:
 	// CFG_DONT_SOCIALIZE_DEBT).
 	ConfigFlags uint32 `json:"config_flags"`
+	// PinDepth: the watcher scans and reads at head minus this many blocks
+	// (default 2; the keeper's follower.pin_depth does not apply). It acts
+	// on first sight (Monitor.md 2.3); a deeper reorg is rewound and rescanned.
+	PinDepth *uint64 `json:"pin_depth,omitempty"`
+	// Poll is the log poll period (default 1 s).
+	Poll profile.Duration `json:"poll,omitzero"`
+	// DeadReads: an endpoint that fails this many reads in a row alerts M-86 (default 3).
+	DeadReads int64 `json:"dead_endpoint_reads,omitempty"`
+}
+
+// Pin is the watcher's pin depth.
+func (c Config) Pin() uint64 {
+	if c.PinDepth == nil {
+		return 2
+	}
+	return *c.PinDepth
+}
+
+// PollEvery is the watcher's log poll period.
+func (c Config) PollEvery() time.Duration {
+	if c.Poll.Duration == 0 {
+		return time.Second
+	}
+	return c.Poll.Duration
+}
+
+// Dead is the number of failed reads in a row that makes an endpoint dead.
+func (c Config) Dead() int64 {
+	if c.DeadReads == 0 {
+		return 3
+	}
+	return c.DeadReads
 }
 
 // Safe is one watched Safe. Critical marks the Oracle Safe and MS_OPS (M-76, M-80).
@@ -199,6 +232,8 @@ func NewExpect(m Manifest, c Config, p *profile.Profile) (*Expect, error) {
 		errs = append(errs, fmt.Errorf("monitor: manifest oracle %s, profile oracle %s", m.Oracle.Address.Hex(), p.Oracle.Hex()))
 	case m.Deployment.DeployBlock == 0:
 		errs = append(errs, errors.New("monitor: manifest deployment.deployBlock is required"))
+	case c.Pin() >= p.Follower.ReorgDepth:
+		errs = append(errs, errors.New("monitor: pin_depth must be below the profile's follower.reorg_depth"))
 	}
 	add(m.Oracle.Address, RoleOracle, "oracle")
 	add(m.Oracle.Adapter, RoleAdapter, "adapter")

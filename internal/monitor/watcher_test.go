@@ -7,14 +7,19 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/stretchr/testify/require"
 
 	"github.com/oku-trade/poppie/internal/chain"
@@ -156,6 +161,146 @@ func TestWatcherFreezer(t *testing.T) {
 	require.Equal(t, "page", sev[stolen.TxHash.Hex()])
 	require.Contains(t, reason[stolen.TxHash.Hex()], "no open incident")
 	require.Contains(t, reason[unpaused.TxHash.Hex()], absorbed.Hex(), "M-61 names the absorbed triggers")
+}
+
+// node is a one-endpoint JSON-RPC chain: blocks above fork are on branch
+// (a reorg changes it); a log is served on its branch ("" below the fork).
+type node struct {
+	mu     sync.Mutex
+	id     uint64
+	head   uint64
+	fork   uint64
+	branch string
+	logs   []nodeLog
+	from   common.Address // every transaction's sender
+}
+
+type nodeLog struct {
+	l      types.Log
+	branch string
+}
+
+func (n *node) hash(b uint64) common.Hash {
+	if b > n.fork {
+		return crypto.Keccak256Hash([]byte(n.branch + fmt.Sprint(b)))
+	}
+	return crypto.Keccak256Hash([]byte(fmt.Sprint(b)))
+}
+
+func (n *node) block(b uint64) map[string]any {
+	return map[string]any{"number": hexutil.Uint64(b), "hash": n.hash(b), "timestamp": hexutil.Uint64(1_800_000_000 + b)}
+}
+
+func (n *node) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		ID     json.RawMessage   `json:"id"`
+		Method string            `json:"method"`
+		Params []json.RawMessage `json:"params"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	var res any
+	switch req.Method {
+	case "eth_chainId":
+		res = hexutil.Uint64(n.id)
+	case "eth_getBlockByNumber":
+		var tag string
+		_ = json.Unmarshal(req.Params[0], &tag)
+		b := n.head
+		if tag != "latest" {
+			b, _ = hexutil.DecodeUint64(tag)
+		}
+		if b <= n.head {
+			res = n.block(b)
+		}
+	case "eth_getLogs":
+		var q struct{ FromBlock, ToBlock hexutil.Uint64 }
+		_ = json.Unmarshal(req.Params[0], &q)
+		out := []types.Log{}
+		for _, nl := range n.logs {
+			b := nl.l.BlockNumber
+			if b >= uint64(q.FromBlock) && b <= uint64(q.ToBlock) && b <= n.head && nl.branch == map[bool]string{true: n.branch, false: ""}[b > n.fork] {
+				l := nl.l
+				l.BlockHash, l.BlockTimestamp = n.hash(b), 1_800_000_000+b
+				out = append(out, l)
+			}
+		}
+		res = out
+	case "eth_getTransactionByHash":
+		res = map[string]any{"from": n.from, "input": "0x748747e6"}
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": res})
+}
+
+func (n *node) set(f func()) { n.mu.Lock(); f(); n.mu.Unlock() }
+
+// The watcher acts at its own pin depth (default 2, not the keeper
+// profile's 20) and rewinds and rescans a reorg deeper than that: a
+// trigger re-included on the new branch is not handed over twice, one only
+// on the new branch is, and nothing is lost.
+func TestWatcherPinAndReorg(t *testing.T) {
+	exp, addrs := rowExpect(t)
+	require.EqualValues(t, 20, exp.Profile.Follower.PinDepth)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	n := &node{id: exp.Profile.ChainID, head: 100, fork: 1 << 62, from: addrs["$devWallet"]}
+	srv := httptest.NewServer(n)
+	defer srv.Close()
+	client, err := chain.Dial(ctx, chain.Endpoints{Reads: []string{srv.URL}}, exp.Profile)
+	require.NoError(t, err)
+	defer client.Close()
+	store := OpenStore(t.TempDir(), "arbitrum-c")
+	_, err = store.Init(state.Cursor{Number: 100, Hash: n.hash(100)}, "op", "test", time.Now())
+	require.NoError(t, err)
+	var logs bytes.Buffer
+	lw := &syncWriter{w: &logs}
+	log := slog.New(slog.NewJSONHandler(lw, nil))
+	frz := &fakeFreezer{}
+	w, err := New(ctx, Deps{Exp: exp, Client: client, Store: store, Router: NewRouter(log, "c", nil, time.Now), Freezer: frz, Log: log, Now: time.Now})
+	require.NoError(t, err)
+	w.Start(ctx)
+	ev := func(sig string, vals []any, tx string, b uint64, branch string) nodeLog {
+		l := encode(t, addrs["$oracle"], sig, vals, addrs)
+		l.TxHash, l.BlockNumber = common.HexToHash(tx), b
+		return nodeLog{l, branch}
+	}
+	keeper := func(b uint64, branch string) nodeLog {
+		return ev("KeeperUpdated(address indexed,address indexed)", []any{"$devWallet", "$other"}, "0x0a", b, branch)
+	}
+
+	n.set(func() { n.logs, n.head = []nodeLog{keeper(102, "")}, 104 })
+	require.NoError(t, w.Sync(ctx))
+	require.Len(t, frz.triggers, 1, "a trigger 2 blocks deep is acted on")
+
+	n.set(func() {
+		n.fork, n.branch, n.head = 101, "b", 106
+		n.logs = []nodeLog{keeper(103, "b"), ev("AdminTransferStarted(address indexed,address indexed)", []any{"$devWallet", "$other"}, "0x0b", 104, "b")}
+	})
+	require.NoError(t, w.Sync(ctx))
+	require.Equal(t, []string{"M-9", "M-10"}, []string{frz.triggers[0].ID, frz.triggers[len(frz.triggers)-1].ID})
+	require.Len(t, frz.triggers, 2, "the re-included trigger is not handed over again")
+	require.Equal(t, 1, strings.Count(lw.String(), `"name":"reorg"`))
+	require.Equal(t, 1, strings.Count(lw.String(), `"tx_hash":"`+common.HexToHash("0x0a").Hex()))
+	require.Equal(t, uint64(104), w.State().Cursor.Number)
+	require.Equal(t, n.hash(104), w.State().Cursor.Hash)
+}
+
+type syncWriter struct {
+	mu sync.Mutex
+	w  *bytes.Buffer
+}
+
+func (s *syncWriter) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.w.Write(p)
+}
+
+func (s *syncWriter) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.w.String()
 }
 
 // A rescanned log (same tx and index) is routed once; another index is not folded.

@@ -48,14 +48,21 @@ type Follower struct {
 	start    uint64
 	lookback uint64
 	rng      uint64
+	depth    uint64
 	poll     time.Duration
+}
+
+// Pin follows up to head minus depth (not the profile's pin depth),
+// polling every poll (the monitor).
+func (f *Follower) Pin(depth uint64, poll time.Duration) {
+	f.depth, f.poll = depth, poll
 }
 
 // NewFollower follows every filter (the union of addresses and topics in one
 // eth_getLogs; consumers check the emitter).
 func NewFollower(c *Client, p *profile.Profile, filters ...issuer.Filter) *Follower {
 	f := &Follower{c: c, start: p.Follower.StartBlock, lookback: p.Follower.InitialLookbackBlocks,
-		rng: p.Follower.MaxRangeBlocks, poll: FollowInterval}
+		rng: p.Follower.MaxRangeBlocks, depth: p.Follower.PinDepth, poll: FollowInterval}
 	seenA, seenT := map[common.Address]bool{}, map[common.Hash]bool{}
 	for _, fl := range filters {
 		for _, a := range fl.Addresses {
@@ -135,7 +142,7 @@ func (f *Follower) step(ctx context.Context, cur state.Cursor) (b *Batch, more b
 		}
 		at = blk
 	}
-	safe, err := f.c.Safe(ctx)
+	safe, err := f.c.SafeAt(ctx, f.depth)
 	if err != nil {
 		return nil, false, err
 	}

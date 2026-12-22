@@ -80,6 +80,9 @@ func New(ctx context.Context, d Deps) (*Watcher, error) {
 		txs: map[common.Hash]chain.Tx{}, hb: httpx.New("heartbeat", 10*time.Second, 1)}
 	w.dec.Actions = st.Actions
 	w.dec.Paused = w.paused
+	if len(st.Checkpoints) == 0 {
+		st.Checkpoint(d.Exp.Profile.Follower.ReorgDepth) // a reorg of the first scan rewinds to the start
+	}
 	if st.Cursor.Hash != (common.Hash{}) {
 		b, err := d.Client.BlockAt(ctx, st.Cursor.Number)
 		if err != nil {
@@ -119,6 +122,7 @@ func (w *Watcher) Start(ctx context.Context) {
 	fctx, stop := context.WithCancel(ctx)
 	w.stop, w.batches = stop, make(chan chain.Batch, 4)
 	f := chain.NewFollower(w.d.Client, w.d.Exp.Profile, issuer.Filter{Addresses: w.d.Exp.Addresses(), Topics: w.dec.Topics()})
+	f.Pin(w.d.Exp.C.Pin(), w.d.Exp.C.PollEvery())
 	out, cursor := w.batches, w.st.Cursor
 	go func() {
 		if err := f.Run(fctx, cursor, out); err != nil && fctx.Err() == nil && !errors.Is(err, chain.ErrReorg) {
@@ -172,7 +176,7 @@ func (w *Watcher) Run(ctx context.Context) error {
 
 // Sync handles batches until one is synced to the safe block as of the call.
 func (w *Watcher) Sync(ctx context.Context) error {
-	safe, err := w.d.Client.Safe(ctx)
+	safe, err := w.d.Client.SafeAt(ctx, w.d.Exp.C.Pin())
 	if err != nil {
 		return err
 	}
@@ -329,7 +333,7 @@ func (w *Watcher) rewind(ctx context.Context, lost issuer.Block) {
 func (w *Watcher) Diff(ctx context.Context) {
 	w.diffDue = false
 	now := w.d.Now()
-	at, err := w.d.Client.Safe(ctx)
+	at, err := w.d.Client.SafeAt(ctx, w.d.Exp.C.Pin())
 	var fs []Finding
 	if err == nil {
 		p := w.d.Exp.Profile
