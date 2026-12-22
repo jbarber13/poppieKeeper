@@ -111,7 +111,8 @@ func (f *fakeFreezer) Release(hub common.Address) []common.Hash {
 
 // The freezer gets the asset and t0 of an F1-fallback trigger, a Release on
 // HubUnpaused (M-61), and its state is saved; a P1 pause by a freeze key is
-// logged, by anyone else paged (M-60).
+// logged while the hub's incident is open or just closed, else paged, and
+// by anyone else paged (M-60).
 func TestWatcherFreezer(t *testing.T) {
 	exp, addrs := rowExpect(t)
 	store := OpenStore(t.TempDir(), "arbitrum-c")
@@ -143,6 +144,12 @@ func TestWatcherFreezer(t *testing.T) {
 	frz.st = FreezeState{}
 	stolen := ev(addrs["$p1"], "HubPaused(address indexed,uint40)", []any{"$hub", "1800086400"}, "0x05", addrs["$freeze"])
 	w.Handle(context.Background(), chain.Batch{Block: issuer.Block{Number: 11, Hash: common.HexToHash("0x0b")}, Logs: []types.Log{stolen}})
+	// The incident closed seconds ago (a person unpaused before the scan):
+	// a freeze key's pause is logged, anyone else's still pages.
+	frz.st = FreezeState{Closed: map[common.Address]time.Time{hub: now().Add(-5 * time.Second)}}
+	late := ev(addrs["$p1"], "HubPaused(address indexed,uint40)", []any{"$hub", "1800086400"}, "0x06", addrs["$freeze"])
+	lateOther := ev(addrs["$p1"], "HubPaused(address indexed,uint40)", []any{"$hub", "1800086400"}, "0x07", addrs["$other"])
+	w.Handle(context.Background(), chain.Batch{Block: issuer.Block{Number: 12, Hash: common.HexToHash("0x0c")}, Logs: []types.Log{late, lateOther}})
 
 	require.Len(t, frz.triggers, 1)
 	require.Equal(t, F1Fallback, frz.triggers[0].Kind)
@@ -159,6 +166,8 @@ func TestWatcherFreezer(t *testing.T) {
 	require.Equal(t, "log", sev[byKey.TxHash.Hex()])
 	require.Equal(t, "page", sev[byOther.TxHash.Hex()])
 	require.Equal(t, "page", sev[stolen.TxHash.Hex()])
+	require.Equal(t, "log", sev[late.TxHash.Hex()])
+	require.Equal(t, "page", sev[lateOther.TxHash.Hex()])
 	require.Contains(t, reason[stolen.TxHash.Hex()], "no open incident")
 	require.Contains(t, reason[unpaused.TxHash.Hex()], absorbed.Hex(), "M-61 names the absorbed triggers")
 }

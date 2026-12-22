@@ -53,6 +53,8 @@ type FreezeState struct {
 	Incidents map[common.Address]Incident `json:"incidents,omitempty"`
 	// Pending are F1-fallback checks not yet due.
 	Pending []Trigger `json:"pending,omitempty"`
+	// Closed is when each hub's last incident closed (M-60).
+	Closed map[common.Address]time.Time `json:"closed,omitempty"`
 }
 
 // Incident is one hub under a D21 P1 pause.

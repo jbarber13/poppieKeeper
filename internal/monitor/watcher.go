@@ -222,10 +222,10 @@ func (w *Watcher) Handle(ctx context.Context, b chain.Batch) {
 		if f.Sev >= Alert {
 			w.attribute(ctx, &f)
 			if f.ID == "M-60" && w.d.Exp.FreezeKey(f.Sender) {
-				if w.incident(f.Target) {
+				if w.incident(f.Target, now) {
 					f.Sev, f.Reason = Log, "by a freeze key (D21)"
 				} else {
-					f.Reason = join(f.Reason, "by a freeze key with no open incident for this hub: a stolen key? (Monitor.md 5.10, R21)")
+					f.Reason = join(f.Reason, "by a freeze key with no open incident for this hub, nor one just closed: a stolen key? (Monitor.md 5.10, R21)")
 				}
 			}
 			if f.ID == "M-61" && w.d.Freezer != nil {
@@ -274,12 +274,17 @@ func (w *Watcher) attribute(ctx context.Context, f *Finding) {
 	}
 }
 
-func (w *Watcher) incident(hub common.Address) bool {
+// incident reports hub's incident open, or closed within the scan's lag
+// (the pin window, at under a second a block, plus a poll) and 10 s: a
+// person may unpause before the watcher scans the pause (R15).
+func (w *Watcher) incident(hub common.Address, now time.Time) bool {
 	if w.d.Freezer == nil {
 		return false
 	}
-	_, ok := w.d.Freezer.State().Incidents[hub]
-	return ok
+	st := w.d.Freezer.State()
+	_, ok := st.Incidents[hub]
+	window := time.Duration(w.d.Exp.C.Pin())*time.Second + w.d.Exp.C.PollEvery() + 10*time.Second
+	return ok || now.Sub(st.Closed[hub]) <= window
 }
 
 // dispatch hands a trigger to the freezer, or notes that none is attached.

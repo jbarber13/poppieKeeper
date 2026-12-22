@@ -421,6 +421,22 @@ func TestDrillTwoInstances(t *testing.T) {
 		require.Empty(t, x.ob.found("M-60", "page"), "instance %d: the other's pause pages", i)
 	}
 
+	// A person unpauses before the watchers scan the pauses: each service's
+	// renewal check closes its incident first. Still no M-60 page.
+	tx = h.sendAs(dev, o, cd("setMaxPriceAge(uint256)", uw(604800))).TxHash
+	syncAll(in...)
+	for _, x := range in {
+		timingLine(t, x.ob.logs, tx, "pause")
+	}
+	h.sendAs(dev, p1, cd("unpause(address)", aw(hub)))
+	for _, x := range in {
+		eventually(t, "closed by the renewal check", func() bool { return len(x.svc.State().Incidents) == 0 })
+	}
+	syncAll(in...)
+	for i, x := range in {
+		require.Empty(t, x.ob.found("M-60", "page"), "instance %d: a pause of an incident closed meanwhile pages", i)
+	}
+
 	// Instance A down: B pauses alone.
 	in[0].cancel()
 	in[0].w.Close()

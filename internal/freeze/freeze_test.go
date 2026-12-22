@@ -578,6 +578,7 @@ func TestRenewal(t *testing.T) {
 	r.s.Step(ctx)
 	require.Len(t, r.guardian.sent, 6)
 	require.Empty(t, r.s.State().Incidents)
+	require.Equal(t, map[common.Address]time.Time{hubA: t0.Add(47*time.Hour + time.Second), hubB: t0.Add(67*time.Hour + time.Second)}, r.s.State().Closed, "when each closed (M-60)")
 
 	// HubUnpaused scanned while hubA's pause is past its P1 read: not sent.
 	r2 := newRig(t, true)

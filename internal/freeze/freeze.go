@@ -153,7 +153,7 @@ func New(ctx context.Context, cfg Config, r Reader, guardian, caps Sender, route
 	}
 	cfg.Tick, cfg.Renew = or(cfg.Tick, 2*time.Second), or(cfg.Renew, time.Minute)
 	s := &Service{cfg: cfg, r: r, guardian: guardian, caps: caps, route: route, log: log, now: now, retry: 500 * time.Millisecond,
-		st: monitor.FreezeState{Incidents: map[common.Address]monitor.Incident{}}, detected: map[string]time.Time{},
+		st: monitor.FreezeState{Incidents: map[common.Address]monitor.Incident{}, Closed: map[common.Address]time.Time{}}, detected: map[string]time.Time{},
 		alarms: map[string]time.Time{}, blocked: map[string]time.Time{}, w: map[string]*worker{}}
 	for _, a := range []string{"pause", "caps"} {
 		s.w[a] = &worker{wake: make(chan struct{}, 1)}
@@ -272,6 +272,9 @@ func (s *Service) Duration() time.Duration { return s.pause }
 func (s *Service) Resume(st monitor.FreezeState) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	for hub, at := range st.Closed {
+		s.st.Closed[hub] = at
+	}
 	for hub, inc := range st.Incidents {
 		s.lastID = max(s.lastID, inc.ID)
 		s.st.Incidents[hub] = inc
@@ -314,7 +317,7 @@ func (s *Service) Freeze(_ context.Context, t monitor.Trigger) {
 func (s *Service) Release(hub common.Address) []common.Hash {
 	s.mu.Lock()
 	inc, open := s.st.Incidents[hub]
-	delete(s.st.Incidents, hub)
+	s.close(hub)
 	w := s.w["pause"]
 	w.queue = slices.DeleteFunc(w.queue, func(j *job) bool { return j.hub == hub })
 	s.mu.Unlock()
@@ -327,6 +330,9 @@ func (s *Service) State() monitor.FreezeState {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	out := monitor.FreezeState{Pending: slices.Clone(s.st.Pending)}
+	if len(s.st.Closed) > 0 {
+		out.Closed = maps.Clone(s.st.Closed)
+	}
 	if len(s.st.Incidents) > 0 {
 		out.Incidents = map[common.Address]monitor.Incident{}
 		for k, v := range s.st.Incidents {
@@ -343,6 +349,14 @@ func poke(c chan struct{}) {
 	select {
 	case c <- struct{}{}:
 	default:
+	}
+}
+
+// close closes hub's incident, if open. Called with mu held.
+func (s *Service) close(hub common.Address) {
+	if _, ok := s.st.Incidents[hub]; ok {
+		delete(s.st.Incidents, hub)
+		s.st.Closed[hub] = s.now().UTC()
 	}
 }
 
@@ -818,7 +832,7 @@ func (s *Service) renew(ctx context.Context) bool {
 		s.mu.Lock()
 		switch {
 		case err == nil && until.Unix() == 0 && !inc.PausedUntil.IsZero():
-			delete(s.st.Incidents, hub)
+			s.close(hub)
 			s.log.Info("incident closed: P1 reads unpaused", "event", "freeze_release", "hub", hub.Hex(), "triggers", fmt.Sprint(inc.Triggers))
 		case (err != nil || renewDue(until, head.Time, s.pause)) && !s.busy(hub):
 			s.enqueue("pause", hub, monitor.Trigger{Kind: monitor.F2, ID: "renewal", Contract: s.cfg.P1, BlockTime: head.Time}, false)
