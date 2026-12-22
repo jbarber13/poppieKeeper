@@ -5,7 +5,6 @@ import (
 	"context"
 	"log/slog"
 	"math/big"
-	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -49,14 +48,16 @@ func dialC(t *testing.T, ctx context.Context, p *profile.Profile, urls ...string
 	return c
 }
 
-// warm runs the state diff until it reads: a cold fork fetches C's state
-// upstream and its first multicalls can time out.
+// warm runs the state diff until it reads (a cold fork fetches C's state
+// upstream and its first multicalls can time out), then sets the monitor's
+// per-endpoint read deadline, as cmd/monitor does.
 func warm(t *testing.T, ctx context.Context, exp *monitor.Expect, c *chain.Client) {
 	p, d := exp.Profile, &monitor.Differ{Exp: exp, Call: c}
 	for range 6 {
 		at, err := c.Safe(ctx)
 		require.NoError(t, err)
 		if _, err = d.Diff(ctx, at, time.Now(), p.Multicall, p.Keeper.BalanceFloorWei.Int, p.Keeper.BalanceWarnWei.Int); err == nil {
+			c.SetReadTimeout(monitor.ReadTimeout)
 			return
 		}
 	}
@@ -254,11 +255,8 @@ func TestDrillRPCOutage(t *testing.T) {
 
 // TestDrillRPCBlackhole (Monitor.md 3.3, 5.11 item 5): one of three quorum
 // endpoints accepts requests and never answers. The trigger must still be
-// frozen within the 60 s budget. Slow (minutes): gated with the timing test.
+// frozen within the 60 s budget.
 func TestDrillRPCBlackhole(t *testing.T) {
-	if os.Getenv("ARBFORK_TIMING") == "" {
-		t.Skip("ARBFORK_TIMING not set (slow)")
-	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	r := newRPCRig(t, ctx)

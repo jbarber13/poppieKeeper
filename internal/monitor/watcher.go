@@ -27,6 +27,9 @@ const (
 	saveEvery = 30 * time.Second
 	lagAlert  = time.Minute
 	lagPage   = 5 * time.Minute
+	// ReadTimeout bounds one endpoint's answer on the monitor and freeze
+	// path (chain.Client.SetReadTimeout): a hung endpoint costs at most this.
+	ReadTimeout = 5 * time.Second
 )
 
 // Deps are the watcher's dependencies.

@@ -31,6 +31,10 @@ import (
 // rpcTimeout bounds one RPC request.
 const rpcTimeout = 20 * time.Second
 
+// headGrace is how long the head poll waits for the other endpoints once a
+// strict majority has answered (a higher head among them counts).
+const headGrace = 250 * time.Millisecond
+
 // placeholder is the URL the rpc client is built on; the redacting transport
 // sends every request to the real endpoint.
 const placeholder = "http://rpc.invalid/"
@@ -56,10 +60,21 @@ type Client struct {
 	maxLag    time.Duration
 	multicall common.Address
 	maxCalls  int
+	// readTimeout bounds one endpoint's answer to a read (0: rpcTimeout).
+	readTimeout time.Duration
+	// base ends with Close: reads still running after their answer was
+	// decided stop then at the latest.
+	base context.Context
+	stop context.CancelFunc
+	bg   sync.WaitGroup // late answers being recorded
 
 	mu     sync.Mutex
 	health Health
 }
+
+// SetReadTimeout bounds each endpoint's answer to a read, so a hung
+// endpoint costs at most d (the monitor and freeze path).
+func (c *Client) SetReadTimeout(d time.Duration) { c.readTimeout = d }
 
 func dial(ctx context.Context, rawURL, name string) (*endpoint, error) {
 	u, err := url.Parse(rawURL)
@@ -86,6 +101,7 @@ func Dial(ctx context.Context, e Endpoints, p *profile.Profile) (*Client, error)
 	c := &Client{quorum: len(e.Reads)/2 + 1, chainID: new(big.Int).SetUint64(p.ChainID), profile: p.Name, depth: p.Follower.PinDepth,
 		maxLag: p.Keeper.MaxHeadLag.Duration, multicall: p.Multicall, maxCalls: p.MulticallMaxCalls,
 		health: Health{Dissent: map[string]string{}, Failed: map[string]int{}}}
+	c.base, c.stop = context.WithCancel(context.Background())
 	for i, u := range e.Reads {
 		if slices.Index(e.Reads, u) != i {
 			c.Close()
@@ -138,6 +154,7 @@ func Dial(ctx context.Context, e Endpoints, p *profile.Profile) (*Client, error)
 
 // Close closes the connections.
 func (c *Client) Close() {
+	c.stop()
 	for _, ep := range c.reads {
 		ep.rpc.Close()
 	}
@@ -194,30 +211,46 @@ func (c *Client) voteHeader(ctx context.Context, method string, arg any) (issuer
 }
 
 // headNumber is the highest block a strict majority of the read endpoints
-// has reached.
+// has reached: the lowest of the first strict majority to answer.
 func (c *Client) headNumber(ctx context.Context) (uint64, error) {
 	if len(c.reads) == 1 {
-		h, err := getHeader(ctx, c.primary(), "eth_getBlockByNumber", "latest")
+		ectx, done := c.endpointCtx(ctx)
+		defer done()
+		h, err := getHeader(ectx, c.primary(), "eth_getBlockByNumber", "latest")
 		return uint64(h.Number), err
 	}
-	nums := make([]uint64, len(c.reads))
-	errs := make([]error, len(c.reads))
-	var wg sync.WaitGroup
-	for i, ep := range c.reads {
-		wg.Go(func() {
-			if errs[i] = ep.check(ctx, c.chainID, c.profile); errs[i] != nil {
-				return
-			}
-			var n hexutil.Uint64
-			errs[i] = ep.rpc.CallContext(ctx, &n, "eth_blockNumber")
-			nums[i] = uint64(n)
-		})
+	type answer struct {
+		n   uint64
+		err error
 	}
-	wg.Wait()
+	ch := make(chan answer, len(c.reads))
+	for _, ep := range c.reads {
+		go func() {
+			ectx, done := c.endpointCtx(ctx)
+			defer done()
+			var a answer
+			if a.err = ep.check(ectx, c.chainID, c.profile); a.err == nil {
+				var n hexutil.Uint64
+				a.err = ep.rpc.CallContext(ectx, &n, "eth_blockNumber")
+				a.n = uint64(n)
+			}
+			ch <- a
+		}()
+	}
 	var got []uint64
-	for i, err := range errs {
-		if err == nil {
-			got = append(got, nums[i])
+	var errs []error
+	var grace <-chan time.Time // started when a majority has answered
+wait:
+	for pending := len(c.reads); pending > 0 && len(got)+pending >= c.quorum; pending-- {
+		select {
+		case <-grace:
+			break wait
+		case a := <-ch:
+			if a.err != nil {
+				errs = append(errs, a.err)
+			} else if got = append(got, a.n); len(got) == c.quorum {
+				grace = time.After(headGrace)
+			}
 		}
 	}
 	if len(got) < c.quorum {
@@ -230,7 +263,9 @@ func (c *Client) headNumber(ctx context.Context) (uint64, error) {
 // Head returns the latest block a strict majority of the read endpoints has.
 func (c *Client) Head(ctx context.Context) (issuer.Block, error) {
 	if len(c.reads) == 1 {
-		h, err := getHeader(ctx, c.primary(), "eth_getBlockByNumber", "latest")
+		ectx, done := c.endpointCtx(ctx)
+		defer done()
+		h, err := getHeader(ectx, c.primary(), "eth_getBlockByNumber", "latest")
 		return h.block(), err
 	}
 	n, err := c.headNumber(ctx)

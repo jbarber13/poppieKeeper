@@ -45,6 +45,8 @@ type fakeNode struct {
 	revert  string
 	receipt map[string]any
 	down    bool
+	// delay holds every answer but eth_chainId (a slow or hung endpoint).
+	delay time.Duration
 }
 
 func (f *fakeNode) hash(n uint64) common.Hash {
@@ -66,6 +68,16 @@ func (f *fakeNode) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		Params []json.RawMessage `json:"params"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
+	f.mu.Lock()
+	d := f.delay
+	f.mu.Unlock()
+	if d > 0 && req.Method != "eth_chainId" {
+		select {
+		case <-time.After(d):
+		case <-r.Context().Done():
+			return
+		}
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.lastPath = r.URL.Path

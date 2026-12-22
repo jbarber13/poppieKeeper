@@ -5,11 +5,10 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"maps"
 	"math/big"
-	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/rpc"
@@ -28,6 +27,16 @@ type endpoint struct {
 	mu   sync.Mutex
 	ok   bool  // chain ID checked
 	bad  error // wrong chain: never used again
+	// fails counts the reads in a row it failed or did not answer in time.
+	fails atomic.Int64
+}
+
+func (ep *endpoint) note(ok bool) {
+	if ok {
+		ep.fails.Store(0)
+	} else {
+		ep.fails.Add(1)
+	}
 }
 
 // check verifies the endpoint's chain ID once.
@@ -87,72 +96,117 @@ func voteKey(err error) string {
 	return ""
 }
 
+// endpointCtx bounds one endpoint's call: the read timeout, the caller's
+// ctx and Close.
+func (c *Client) endpointCtx(ctx context.Context) (context.Context, context.CancelFunc) {
+	d := c.readTimeout
+	if d == 0 {
+		d = rpcTimeout
+	}
+	ectx, cancel := context.WithTimeout(context.WithoutCancel(ctx), d)
+	s1, s2 := context.AfterFunc(ctx, cancel), context.AfterFunc(c.base, cancel)
+	return ectx, func() { s1(); s2(); cancel() }
+}
+
+type answer[T any] struct {
+	ep  int
+	v   T
+	err error
+	key string // "": did not vote
+}
+
 // vote runs call on every read endpoint and returns the answer (value or
 // revert) a strict majority of the configured read endpoints gave, keyed by
-// key. With one endpoint it is a plain call. Endpoints outside the majority
-// are recorded as dissent; failures are counted.
+// key, as soon as it has it (or as soon as no majority is possible). With
+// one endpoint it is a plain call. Endpoints outside the majority are
+// recorded as dissent and failures counted, those that answer later too
+// (each endpoint bounded by its read timeout).
 func vote[T any](ctx context.Context, c *Client, method string, key func(T) string, call func(context.Context, *rpc.Client) (T, error)) (T, error) {
 	if len(c.reads) == 1 {
-		return call(ctx, c.reads[0].rpc)
+		ectx, done := c.endpointCtx(ctx)
+		defer done()
+		v, err := call(ectx, c.reads[0].rpc)
+		if ctx.Err() == nil {
+			c.reads[0].note(err == nil || voteKey(err) != "")
+		}
+		return v, err
 	}
-	type answer struct {
-		v   T
-		err error
-		key string // "" : did not vote
-	}
-	ans := make([]answer, len(c.reads))
-	var wg sync.WaitGroup
+	ch := make(chan answer[T], len(c.reads))
 	for i, ep := range c.reads {
-		wg.Go(func() {
-			if err := ep.check(ctx, c.chainID, c.profile); err != nil {
-				ans[i].err = err
-				return
+		go func() {
+			ectx, done := c.endpointCtx(ctx)
+			defer done()
+			a := answer[T]{ep: i}
+			if a.err = ep.check(ectx, c.chainID, c.profile); a.err == nil {
+				a.v, a.err = call(ectx, ep.rpc)
+				a.key = voteKey(a.err)
+				if a.err == nil {
+					a.key = key(a.v)
+				}
 			}
-			v, err := call(ctx, ep.rpc)
-			ans[i] = answer{v: v, err: err, key: voteKey(err)}
-			if err == nil {
-				ans[i].key = key(v)
-			}
-		})
+			ch <- a
+		}()
 	}
-	wg.Wait()
 	count := map[string]int{}
-	for _, a := range ans {
+	var got []answer[T]
+	win, best := "", 0
+	for len(got) < len(c.reads) && win == "" && best+len(c.reads)-len(got) >= c.quorum {
+		a := <-ch
+		got = append(got, a)
 		if a.key != "" {
 			count[a.key]++
+			best = max(best, count[a.key])
+			if count[a.key] >= c.quorum {
+				win = a.key
+			}
 		}
 	}
-	win := ""
-	for k, n := range count {
-		if n >= c.quorum {
-			win = k
-		}
+	errs := record(ctx, c, method, got, win, count[win])
+	if rest := len(c.reads) - len(got); rest > 0 {
+		n := count[win]
+		c.bg.Go(func() {
+			late := make([]answer[T], rest)
+			for i := range late {
+				late[i] = <-ch
+			}
+			record(ctx, c, method, late, win, n)
+		})
 	}
-	c.mu.Lock()
-	var errs []string
-	for i, a := range ans {
-		name := c.reads[i].name
-		switch {
-		case errors.Is(a.err, errWrongChain):
-			c.health.Dissent[name] = a.err.Error()
-		case a.key == "":
-			c.health.Failed[name]++
-			errs = append(errs, a.err.Error())
-		case win != "" && a.key != win && a.key != notFound && win != notFound:
-			c.health.Dissent[name] = fmt.Sprintf("%s: answer differs from %d of %d endpoints", method, count[win], len(c.reads))
-		}
-	}
-	c.mu.Unlock()
 	if win == "" {
 		var zero T
-		best := slices.Max(append(slices.Collect(maps.Values(count)), 0))
 		return zero, fmt.Errorf("rpc: %s: %w: at most %d of %d endpoints agree, %d needed (errors: %s)",
 			method, ErrNoQuorum, best, len(c.reads), c.quorum, strings.Join(errs, "; "))
 	}
-	for _, a := range ans {
+	for _, a := range got {
 		if a.key == win {
 			return a.v, a.err
 		}
 	}
 	panic("unreachable")
+}
+
+// record notes the answers' dissent from win (agreed by n) and their
+// failures, and returns the failures' texts. A failure after the caller
+// gave up is not the endpoint's.
+func record[T any](ctx context.Context, c *Client, method string, as []answer[T], win string, n int) []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var errs []string
+	for _, a := range as {
+		ep := c.reads[a.ep]
+		if a.key == "" && ctx.Err() != nil {
+			continue
+		}
+		ep.note(a.key != "")
+		switch {
+		case errors.Is(a.err, errWrongChain):
+			c.health.Dissent[ep.name] = a.err.Error()
+		case a.key == "":
+			c.health.Failed[ep.name]++
+			errs = append(errs, a.err.Error())
+		case win != "" && a.key != win && a.key != notFound && win != notFound:
+			c.health.Dissent[ep.name] = fmt.Sprintf("%s: answer differs from %d of %d endpoints", method, n, len(c.reads))
+		}
+	}
+	return errs
 }

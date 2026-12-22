@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/common"
@@ -52,6 +53,12 @@ func mustQuorum(t *testing.T, nodes ...*fakeNode) *Client {
 
 var oracleAddr = common.HexToAddress("0x0aac1e")
 
+// settled is the health once the late answers are recorded.
+func settled(c *Client) Health {
+	c.bg.Wait()
+	return c.TakeHealth()
+}
+
 func callAt(c *Client) ([]byte, error) {
 	return c.CallAt(context.Background(), ethereum.CallMsg{To: &oracleAddr, Data: []byte{1}}, blockHash(5))
 }
@@ -62,7 +69,7 @@ func TestQuorumMajorityOutvotesLiar(t *testing.T) {
 	out, err := callAt(c)
 	require.NoError(t, err)
 	require.Equal(t, []byte{1}, out)
-	h := c.TakeHealth()
+	h := settled(c)
 	require.Equal(t, map[string]string{"rpc2": "eth_call: answer differs from 2 of 3 endpoints"}, h.Dissent)
 	require.Empty(t, h.Failed)
 	require.Empty(t, c.TakeHealth().Dissent, "taken once")
@@ -72,7 +79,7 @@ func TestQuorumMajorityOutvotesLiar(t *testing.T) {
 	_, err = callAt(c)
 	var rev *RevertError
 	require.ErrorAs(t, err, &rev)
-	require.Contains(t, c.TakeHealth().Dissent, "rpc2")
+	require.Contains(t, settled(c).Dissent, "rpc2")
 }
 
 // One endpoint of three down: reads still have a quorum of two, the
@@ -89,7 +96,7 @@ func TestQuorumSurvivesOneDown(t *testing.T) {
 	safe, err := c.Safe(context.Background())
 	require.NoError(t, err)
 	require.Equal(t, uint64(90), safe.Number)
-	h := c.TakeHealth()
+	h := settled(c)
 	require.Empty(t, h.Dissent)
 	require.Equal(t, map[string]int{"rpc2": 2}, h.Failed, "the call and the pinned header; the head poll is not a vote")
 
@@ -99,6 +106,53 @@ func TestQuorumSurvivesOneDown(t *testing.T) {
 	require.ErrorIs(t, err, ErrNoQuorum)
 }
 
+// A hung endpoint does not hold a read: it returns as soon as two agree.
+// With no majority possible it fails at once; with one still possible it
+// waits at most the per-endpoint deadline.
+func TestQuorumHungEndpoint(t *testing.T) {
+	hung := &fakeNode{head: 100, call: "0x01", delay: time.Minute}
+	c := mustQuorum(t, &fakeNode{head: 100, call: "0x01"}, hung, &fakeNode{head: 100, call: "0x01"})
+	start := time.Now()
+	out, err := callAt(c)
+	require.NoError(t, err)
+	require.Equal(t, []byte{1}, out)
+	_, err = c.Safe(context.Background())
+	require.NoError(t, err)
+	require.Less(t, time.Since(start), 2*time.Second)
+
+	down := &fakeNode{head: 100, call: "0x01"}
+	c = mustQuorum(t, &fakeNode{head: 100, call: "0x02"}, &fakeNode{head: 100, call: "0x01", delay: time.Minute}, down)
+	down.mu.Lock()
+	down.down = true
+	down.mu.Unlock()
+	c.SetReadTimeout(300 * time.Millisecond)
+	start = time.Now()
+	_, err = callAt(c)
+	require.ErrorIs(t, err, ErrNoQuorum)
+	require.Less(t, time.Since(start), 2*time.Second, "bounded by the per-endpoint deadline")
+
+	d1, d2 := &fakeNode{head: 100, call: "0x01"}, &fakeNode{head: 100, call: "0x01"}
+	c = mustQuorum(t, d1, d2, &fakeNode{head: 100, call: "0x01", delay: time.Minute})
+	for _, d := range []*fakeNode{d1, d2} {
+		d.mu.Lock()
+		d.down = true
+		d.mu.Unlock()
+	}
+	start = time.Now()
+	_, err = callAt(c)
+	require.ErrorIs(t, err, ErrNoQuorum)
+	require.Less(t, time.Since(start), 2*time.Second, "two down: no majority possible, the hung one is not awaited")
+}
+
+// A liar slower than the majority is still reported once it answers.
+func TestQuorumSlowLiarReported(t *testing.T) {
+	c := mustQuorum(t, &fakeNode{head: 100, call: "0x01"}, &fakeNode{head: 100, call: "0x01"}, &fakeNode{head: 100, call: "0x02", delay: 300 * time.Millisecond})
+	out, err := callAt(c)
+	require.NoError(t, err)
+	require.Equal(t, []byte{1}, out)
+	require.Equal(t, map[string]string{"rpc2": "eth_call: answer differs from 2 of 3 endpoints"}, settled(c).Dissent)
+}
+
 // Three different answers: no quorum, the read fails as such and its text
 // names neither URL nor key.
 func TestQuorumTwoOfThreeDisagree(t *testing.T) {
@@ -106,7 +160,7 @@ func TestQuorumTwoOfThreeDisagree(t *testing.T) {
 	_, err := callAt(c)
 	require.ErrorIs(t, err, ErrNoQuorum)
 	require.EqualError(t, err, "rpc: eth_call: no quorum: at most 1 of 3 endpoints agree, 2 needed (errors: )")
-	require.Empty(t, c.TakeHealth().Dissent, "no majority to dissent from: the failure is the page")
+	require.Empty(t, settled(c).Dissent, "no majority to dissent from: the failure is the page")
 }
 
 // Every endpoint's chain ID is checked at start; one on another chain fails
@@ -151,13 +205,13 @@ func TestQuorumPin(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, uint64(100), safe.Number, "second highest head (110) minus 10")
 	require.Equal(t, blockHash(100), safe.Hash)
-	require.Empty(t, c.TakeHealth().Dissent, "the lagging node has no block 100: not dissent")
+	require.Empty(t, settled(c).Dissent, "the lagging node has no block 100: not dissent")
 
 	c = mustQuorum(t, &fakeNode{head: 120}, &fakeNode{head: 120, salt: "fork"}, &fakeNode{head: 120})
 	head, err := c.Head(context.Background())
 	require.NoError(t, err)
 	require.Equal(t, blockHash(120), head.Hash)
-	require.Contains(t, c.TakeHealth().Dissent, "rpc1")
+	require.Contains(t, settled(c).Dissent, "rpc1")
 
 	c = mustQuorum(t, &fakeNode{head: 120}, &fakeNode{head: 120, salt: "a"}, &fakeNode{head: 120, salt: "b"})
 	_, err = c.Safe(context.Background())
@@ -174,7 +228,7 @@ func TestQuorumReceipt(t *testing.T) {
 	got, err := c.Receipt(context.Background(), tx)
 	require.NoError(t, err)
 	require.Equal(t, blockHash(9), got.BlockHash)
-	require.Empty(t, c.TakeHealth().Dissent)
+	require.Empty(t, settled(c).Dissent)
 
 	c = mustQuorum(t, &fakeNode{head: 10, receipt: r}, &fakeNode{head: 10}, &fakeNode{head: 10})
 	got, err = c.Receipt(context.Background(), tx)
