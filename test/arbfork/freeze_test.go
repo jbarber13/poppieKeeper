@@ -34,9 +34,10 @@ import (
 // 96b83f8, testdata artifact) as the hub's governorAdmin with a cap key
 // holding CAPS_EMERGENCY_ROLE. Then: F2 pauses the hub (a borrow reverts
 // Paused), further F2s send nothing, a hook removal cuts the borrow cap
-// through the governor, renewal runs and stops on unpause, the F1 fallback
-// fires 30 s after an AdminPriceForced unless the keeper paused the asset,
-// a tightening change fires nothing, and a key with no ETH pages M-87.
+// (non-zero borrows) through the governor, renewal runs and stops on
+// unpause, the F1 fallback fires 30 s after an AdminPriceForced unless the
+// keeper paused the asset, a tightening change fires nothing, and a key
+// with no ETH or with its role revoked pages M-87.
 func TestFreezeInstanceC(t *testing.T) {
 	url := requireTools(t)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -166,7 +167,18 @@ func TestFreezeInstanceC(t *testing.T) {
 	require.Equal(t, "log", pausedSev, "M-60 by a freeze key is logged")
 
 	// M-40: hook removed (through the governor): borrow cap to the largest
-	// encoding at or below totalBorrows (0 on C: raw 1, zero), supply kept.
+	// encoding at or below totalBorrows, supply kept. C's hub has no
+	// borrows; a real borrow needs funded collateral, liquidity and fresh
+	// prices, so totalBorrows (EVK VaultStorage slot 3, upper 18 bytes,
+	// Owed = assets << 31) is written to 123.456789 USDC.
+	slot := common.BigToHash(big.NewInt(3))
+	var raw common.Hash
+	require.NoError(t, rc.CallContext(ctx, &raw, "eth_getStorageAt", hub, slot, "latest"))
+	shares := new(big.Int).SetBytes(raw[18:])
+	owed := new(big.Int).Lsh(big.NewInt(123_456_789), 31+112)
+	h.call("anvil_setStorageAt", hub, slot, common.BigToHash(owed.Or(owed, shares)))
+	written := new(big.Int).SetBytes(h.view(hub, cd("totalBorrows()")))
+	require.GreaterOrEqual(t, written.Int64(), int64(123_456_789), "totalBorrows written")
 	hookTx := stage(gov, append(cd("setHookConfig(address,uint32)", aw(common.Address{}), uw(0)), hub.Bytes()...))
 	eventually(t, "cap freeze", func() bool { _, b := capsOf(h, hub); return b != borrow0 })
 	borrows := new(big.Int).SetBytes(h.view(hub, cd("totalBorrows()")))
@@ -174,7 +186,7 @@ func TestFreezeInstanceC(t *testing.T) {
 	t.Logf("cap freeze: totalBorrows %s, borrow cap raw %d -> %d (%s), supply %d; %v", borrows, borrow0, b, freeze.Resolve(b), s,
 		timingLine(t, logs, hookTx, "caps")["outcome"])
 	require.Equal(t, freeze.FreezeCap(borrows), b)
-	require.NotZero(t, b)
+	require.Equal(t, "123000000", freeze.Resolve(b).String())
 	require.Equal(t, supply0, s)
 	require.Equal(t, uint64(1), nonce(capsKey))
 	require.Equal(t, uint64(1), nonce(guardian))
@@ -237,29 +249,37 @@ func TestFreezeInstanceC(t *testing.T) {
 	require.Equal(t, uint64(3), nonce(guardian))
 	require.Equal(t, uint64(1), nonce(capsKey))
 
-	// A guardian key with the role and no ETH: M-87 pages.
-	broke := newKey(t)
+	// Failure drills (Monitor.md 5.11): a guardian key with the role and no
+	// ETH, and one funded whose role was revoked: M-87 pages, nothing lands.
+	broke, revoked := newKey(t), newKey(t)
 	h.sendAs(dev, p1, cd("grantRole(bytes32,address)", guardianRole, aw(broke.Address())))
-	var pages []monitor.Finding
-	cfg := freeze.ConfigOf(m, nil)
+	h.sendAs(dev, p1, cd("grantRole(bytes32,address)", guardianRole, aw(revoked.Address())))
+	h.sendAs(dev, p1, cd("revokeRole(bytes32,address)", guardianRole, aw(revoked.Address())))
+	h.call("anvil_setBalance", revoked.Address(), "0x8AC7230489E80000")
+	cfg := freeze.ConfigOf(exp, p.ExpectedKeeper)
+	cfg.Governor = nil
 	sp := *p
 	sp.Sender.ConfirmTimeout = profile.Duration{Duration: 10 * time.Second}
-	snd, err := chain.NewSender(ctx, client, broke, &sp)
-	require.NoError(t, err)
-	poor, err := freeze.New(ctx, cfg, client, snd, nil, func(fs []monitor.Finding) { pages = append(pages, fs...) }, log, time.Now)
-	require.NoError(t, err)
-	poor.Freeze(ctx, monitor.Trigger{Kind: monitor.F2, ID: "M-9", Contract: o})
-	poor.Step(ctx)
-	var pausePage *monitor.Finding
-	for i := range pages {
-		require.Equal(t, "M-87", pages[i].ID)
-		if pages[i].Label == "freeze pause" {
-			pausePage = &pages[i]
+	for name, key := range map[string]*chain.Local{"no ETH": broke, "role revoked": revoked} {
+		var pages []monitor.Finding
+		snd, err := chain.NewSender(ctx, client, key, &sp)
+		require.NoError(t, err)
+		svc, err := freeze.New(ctx, cfg, client, snd, nil, func(fs []monitor.Finding) { pages = append(pages, fs...) }, log, time.Now)
+		require.NoError(t, err)
+		svc.Freeze(ctx, monitor.Trigger{Kind: monitor.F2, ID: "M-9", Contract: o})
+		svc.Step(ctx)
+		var pausePage *monitor.Finding
+		for i := range pages {
+			require.Equal(t, "M-87", pages[i].ID)
+			if pages[i].Label == "freeze pause" {
+				pausePage = &pages[i]
+			}
 		}
+		require.NotNil(t, pausePage, "%s: %v", name, pages)
+		t.Logf("%s page: %s (%s)", name, pausePage.Args, pausePage.Reason)
+		require.Zero(t, until(), name)
+		require.Zero(t, nonce(key), name)
 	}
-	require.NotNil(t, pausePage, "%v", pages)
-	t.Logf("no-ETH page: %s (%s)", pausePage.Args, pausePage.Reason)
-	require.Zero(t, until())
 
 	w.Close()
 	_ = os.Remove(dir)
@@ -287,8 +307,7 @@ func newFreeze(t *testing.T, ctx context.Context, c *chain.Client, p *profile.Pr
 	require.NoError(t, err)
 	k, err := chain.NewSender(ctx, c, caps, &sp)
 	require.NoError(t, err)
-	require.NoError(t, freeze.CheckKeys([]common.Address{guardian.Address(), caps.Address()}, p.ExpectedKeeper, exp.M))
-	cfg := freeze.ConfigOf(exp.M, exp.C.Governor)
+	cfg := freeze.ConfigOf(exp, p.ExpectedKeeper)
 	cfg.Tick, cfg.Renew = 200*time.Millisecond, 500*time.Millisecond
 	s, err := freeze.New(ctx, cfg, c, g, k, route, log, time.Now)
 	require.NoError(t, err)
