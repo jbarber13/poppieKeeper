@@ -85,6 +85,9 @@ func TestLoadFailsClosed(t *testing.T) {
 		"unknown field": `{"schema":1,"generation":1,"profile":"arbitrum-c","halted":false}`,
 		"generation 0":  `{"schema":1,"generation":0,"profile":"arbitrum-c"}`,
 		"truncated":     "",
+		"multiplier":    `{"schema":1,"generation":1,"profile":"arbitrum-c","names":{"rAAPL":{"last_multiplier":"1.0e18","skip_streak":0}}}`,
+		"push price":    `{"schema":1,"generation":1,"profile":"arbitrum-c","names":{"rAAPL":{"last_push_price":"junk","skip_streak":0}}}`,
+		"null name":     `{"schema":1,"generation":1,"profile":"arbitrum-c","names":{"rAAPL":null}}`,
 	} {
 		write(body)
 		_, err = s.Load()

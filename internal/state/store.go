@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"syscall"
 	"time"
+
+	"github.com/holiman/uint256"
 )
 
 // Load errors. Each refuses start-up.
@@ -108,6 +110,16 @@ func decode(raw []byte, profile string) (*State, error) {
 	}
 	if st.Profile != profile {
 		return nil, fmt.Errorf("%w: %q, want %q", ErrProfile, st.Profile, profile)
+	}
+	for l, n := range st.Names {
+		if n == nil {
+			return nil, fmt.Errorf("%w: names.%s is null", ErrCorrupt, l)
+		}
+		for f, v := range map[string]string{"last_multiplier": n.LastMultiplier, "last_push_price": n.LastPushPrice} {
+			if _, err := uint256.FromDecimal(v); v != "" && err != nil {
+				return nil, fmt.Errorf("%w: names.%s.%s %q: %v", ErrCorrupt, l, f, v, err)
+			}
+		}
 	}
 	st.normalise()
 	return &st, nil

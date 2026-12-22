@@ -62,7 +62,8 @@ type Name struct {
 }
 
 // LastMultiplierValue is the multiplier of the last accepted push, or nil
-// when there is none or it is unreadable (no reference: bootstrap).
+// when there is none (no reference: bootstrap). Loading refuses an
+// unreadable one (K-52).
 func (n *Name) LastMultiplierValue() *uint256.Int {
 	if n == nil || n.LastMultiplier == "" {
 		return nil
