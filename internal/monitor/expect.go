@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/big"
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -40,6 +41,17 @@ type Config struct {
 	Poll profile.Duration `json:"poll,omitzero"`
 	// DeadReads: an endpoint that fails this many reads in a row alerts M-86 (default 3).
 	DeadReads int64 `json:"dead_endpoint_reads,omitempty"`
+	// FreezeFloorWei: M-82 floor for a freeze key (a pause costs about 0.00002 ETH);
+	// default the keeper's balance floor.
+	FreezeFloorWei string `json:"freeze_balance_floor_wei,omitempty"`
+}
+
+// FreezeFloor is the M-82 balance floor of a freeze key.
+func (c Config) FreezeFloor(def *big.Int) *big.Int {
+	if v, ok := new(big.Int).SetString(c.FreezeFloorWei, 10); ok {
+		return v
+	}
+	return def
 }
 
 // Pin is the watcher's pin depth.

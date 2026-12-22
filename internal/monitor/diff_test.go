@@ -278,3 +278,13 @@ func TestDiffDifferences(t *testing.T) {
 	stale := map[string][]byte{"getAssetConfig(address)@" + o + "@" + asset.Hex(): ws(1, 0, b.BreakerBps, b.CumCapBps, old, old, one18, one18, 0)}
 	require.Empty(t, runDiff(t, stale, sat))
 }
+
+// A freeze key's M-82 floor is its own (a pause costs ~0.00002 ETH), not the keeper's.
+func TestFreezeFloor(t *testing.T) {
+	keeper := big.NewInt(2_500_000_000_000_000)
+	require.Equal(t, keeper, Config{}.FreezeFloor(keeper))
+	require.Equal(t, keeper, Config{FreezeFloorWei: "junk"}.FreezeFloor(keeper))
+	require.Equal(t, big.NewInt(500_000_000_000_000), Config{FreezeFloorWei: "500000000000000"}.FreezeFloor(keeper))
+	c := fixtureExpect(t, nil).C
+	require.Equal(t, -1, c.FreezeFloor(keeper).Cmp(keeper), "instance C's freeze floor sits below the keeper's")
+}

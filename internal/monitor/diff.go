@@ -203,7 +203,7 @@ func (df *Differ) Diff(ctx context.Context, at issuer.Block, now time.Time, mult
 		balance("M-24", m.Roles.OracleKeeper, "keeper (warning)", Alert, balanceWarn)
 	}
 	for _, k := range e.C.FreezeKeys {
-		balance("M-82", k, "freeze key", Page, balanceFloor)
+		balance("M-82", k, "freeze key", Page, e.C.FreezeFloor(balanceFloor))
 	}
 	if s := e.C.StandbyKeeper; s != nil {
 		balance("M-82", *s, "standby keeper", Page, balanceFloor)

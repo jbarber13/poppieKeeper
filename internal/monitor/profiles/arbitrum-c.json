@@ -6,5 +6,6 @@
   "freeze_keys": [],
   "standby_keeper": null,
   "rfq_payout": "0x0c4d7e3b3e85a27fb8d0397ff3be3041f706431e",
-  "config_flags": 0
+  "config_flags": 0,
+  "freeze_balance_floor_wei": "500000000000000"
 }
