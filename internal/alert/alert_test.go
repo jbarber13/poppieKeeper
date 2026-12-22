@@ -198,6 +198,27 @@ func TestDiscordRetriesFailedPost(t *testing.T) {
 	require.Equal(t, []string{"one", "two"}, h.messages())
 }
 
+// Stopping delivers what is queued, and gives up after flushWait when the
+// webhook stays down.
+func TestDiscordStopFlushes(t *testing.T) {
+	h := newHook(t)
+	d := NewDiscord(h.srv.URL, slog.New(slog.DiscardHandler))
+	stop := d.Start()
+	d.Send("one")
+	d.Send("two")
+	stop()
+	require.Subset(t, h.messages(), []string{"one", "two"})
+
+	h.setFail(true)
+	d.flushWait = 100 * time.Millisecond
+	stop = d.Start()
+	d.Send("three")
+	start := time.Now()
+	stop()
+	require.Less(t, time.Since(start), 2*time.Second)
+	require.NotContains(t, h.messages(), "three")
+}
+
 // HTTP 429 waits for Discord's Retry-After, not the (longer) backoff.
 func TestDiscordHonoursRetryAfter(t *testing.T) {
 	h := newHook(t)

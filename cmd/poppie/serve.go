@@ -59,7 +59,7 @@ func serve(ctx context.Context, cfg *config.Config, p *profile.Profile) error {
 	var discord *alert.Discord
 	if cfg.Discord != "" {
 		discord = alert.NewDiscord(cfg.Discord, log)
-		go discord.Run(ctx)
+		defer discord.Start()() // a fatal error's page goes out before the process ends
 	}
 	store, closeStore, err := openStore(ctx, cfg, p)
 	if err != nil {

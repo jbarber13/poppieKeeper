@@ -234,6 +234,8 @@ type Discord struct {
 	wake    chan struct{}
 	// Retry backoff bounds for failed posts without a Retry-After.
 	minBackoff, maxBackoff time.Duration
+	// flushWait bounds the delivery at exit (Fly kills 60 s after SIGTERM).
+	flushWait time.Duration
 }
 
 type item struct {
@@ -241,10 +243,10 @@ type item struct {
 	msg string
 }
 
-// NewDiscord returns a webhook sender; call Run to deliver.
+// NewDiscord returns a webhook sender; call Start to deliver.
 func NewDiscord(url string, log *slog.Logger) *Discord {
 	return &Discord{url: url, hc: httpx.New("discord", 10*time.Second, 1), log: log, wake: make(chan struct{}, 1),
-		minBackoff: 2 * time.Second, maxBackoff: time.Minute}
+		minBackoff: 2 * time.Second, maxBackoff: time.Minute, flushWait: 5 * time.Second}
 }
 
 // Send queues msg.
@@ -264,41 +266,62 @@ func (d *Discord) Send(msg string) {
 	}
 }
 
+// Start delivers in the background until stop, which the process calls on its
+// way out: it gives what is still queued flushWait to go (a post it cuts
+// short is sent again).
+func (d *Discord) Start() (stop func()) {
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { d.Run(ctx); close(done) }()
+	return func() {
+		cancel()
+		<-done
+		fctx, cancel := context.WithTimeout(context.Background(), d.flushWait)
+		defer cancel()
+		d.deliver(fctx)
+	}
+}
+
 // Run delivers queued messages until ctx ends.
 func (d *Discord) Run(ctx context.Context) {
-	backoff := d.minBackoff
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-d.wake:
 		}
-		for {
-			d.mu.Lock()
-			if len(d.q) == 0 {
-				d.mu.Unlock()
-				break
-			}
-			it := d.q[0]
+		d.deliver(ctx)
+	}
+}
+
+// deliver posts until the queue is empty or ctx ends.
+func (d *Discord) deliver(ctx context.Context) {
+	backoff := d.minBackoff
+	for {
+		d.mu.Lock()
+		if len(d.q) == 0 {
 			d.mu.Unlock()
-			if wait, err := d.post(ctx, it.msg); err != nil {
-				wait = max(wait, backoff)
-				backoff = min(2*backoff, d.maxBackoff)
-				d.log.Warn("discord webhook failed; retrying", "event", "discord_failed", "error", err.Error(), "retry_in", wait.String())
-				select {
-				case <-ctx.Done():
-					return
-				case <-time.After(wait):
-				}
-				continue
-			}
-			backoff = d.minBackoff
-			d.mu.Lock()
-			if len(d.q) > 0 && d.q[0].seq == it.seq {
-				d.q = d.q[1:]
-			}
-			d.mu.Unlock()
+			return
 		}
+		it := d.q[0]
+		d.mu.Unlock()
+		if wait, err := d.post(ctx, it.msg); err != nil {
+			wait = max(wait, backoff)
+			backoff = min(2*backoff, d.maxBackoff)
+			d.log.Warn("discord webhook failed; retrying", "event", "discord_failed", "error", err.Error(), "retry_in", wait.String())
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(wait):
+			}
+			continue
+		}
+		backoff = d.minBackoff
+		d.mu.Lock()
+		if len(d.q) > 0 && d.q[0].seq == it.seq {
+			d.q = d.q[1:]
+		}
+		d.mu.Unlock()
 	}
 }
 

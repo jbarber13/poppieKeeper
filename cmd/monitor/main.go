@@ -122,7 +122,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	var send func(string)
 	if cfg.Discord != "" {
 		d := alert.NewDiscord(cfg.Discord, log)
-		go d.Run(ctx)
+		defer d.Start()() // a fatal error's page goes out before the process ends
 		send = d.Send
 	}
 	router := monitor.NewRouter(log, p.Name, send, time.Now)
