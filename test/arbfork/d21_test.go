@@ -139,9 +139,52 @@ func TestD21PreemptsPush(t *testing.T) {
 	require.Len(t, pushed, 2, "%+v", res.Skipped)
 	require.Less(t, pushed[0].Log.BlockNumber, paused[0].Log.BlockNumber, "the first chunk went out before the trigger was seen")
 	require.Less(t, paused[0].Log.BlockNumber, pushed[1].Log.BlockNumber, "the pause preempted the next chunk")
-	// The paused name's chunk is rejected on-chain (AssetIsPaused) and dropped.
-	require.Equal(t, decide.CodeBatchRevert, skipCode(res, target.Label))
+	// The paused name is dropped before its chunk is sent.
+	require.Equal(t, decide.CodeOperatorHold, skipCode(res, target.Label))
 	require.ElementsMatch(t, []string{"rAAPL", "rSPY"}, res.Pushed)
+}
+
+// TestD21PausesBeforeOnlyChunk: with every name in one chunk (instance C's
+// shape), a forced price seen after the cycle's pinned block is paused
+// before the push, and the paused name is not in the push. A cycle that
+// drops every name this way is no failure.
+func TestD21PausesBeforeOnlyChunk(t *testing.T) {
+	assets := pickReality("rAAPL", "rSPY", "rNVDA")
+	h := newHarness(t, assets)
+	require.Greater(t, h.p.Sender.MaxBatch, len(assets))
+	h.refreshFeeds(fakes.StatusRegular)
+	require.Len(t, h.run().Pushed, 3)
+	force := func(as ...profile.Asset) {
+		h.refreshFeeds(fakes.StatusRegular)
+		h.mine()
+		h.sync()
+		for _, a := range as {
+			h.adminSetPrice(a.Address, scale(h.lastPrice(a), 101, 100)) // within the breaker: a push would land
+		}
+		time.Sleep(3 * time.Second) // the follower (2 s poll) queues the batch
+	}
+
+	target := assets[2]
+	from := h.head() + 1
+	force(target)
+	res := h.k.Cycle(h.ctx)
+	paused, pushed := h.oracleEvents(from, "AssetPaused"), h.oracleEvents(from, "PriceUpdated")
+	require.Len(t, paused, 1)
+	require.Equal(t, target.Address, paused[0].Asset)
+	require.Len(t, pushed, 2, "%+v", res.Skipped)
+	require.Less(t, paused[0].Log.BlockNumber, pushed[0].Log.BlockNumber, "the pause goes first")
+	require.ElementsMatch(t, []string{"rAAPL", "rSPY"}, res.Pushed)
+	require.Equal(t, decide.CodeOperatorHold, skipCode(res, target.Label))
+	require.Len(t, res.Txs, 1)
+
+	from = h.head() + 1
+	force(assets[0], assets[1])
+	res = h.k.Cycle(h.ctx)
+	require.Len(t, h.oracleEvents(from, "AssetPaused"), 2)
+	require.Empty(t, h.oracleEvents(from, "PriceUpdated"))
+	require.Empty(t, res.Txs)
+	require.Empty(t, res.Errors)
+	require.Zero(t, h.k.State().Halt.FailureStreak)
 }
 
 // TestOperatorHoldMidCycle: an operator hold appended while a cycle runs is

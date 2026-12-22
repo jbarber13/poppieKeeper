@@ -11,6 +11,7 @@ import (
 
 	"github.com/oku-trade/poppie/internal/alert"
 	"github.com/oku-trade/poppie/internal/chain"
+	"github.com/oku-trade/poppie/internal/decide"
 	"github.com/oku-trade/poppie/internal/issuer"
 	"github.com/oku-trade/poppie/internal/state"
 )
@@ -78,6 +79,18 @@ func (k *Keeper) trigger(ctx context.Context, e chain.Event) {
 	}
 	log.Warn("AdminPriceForced on an unpaused asset: pause queued")
 	k.pauses = append(k.pauses, req)
+}
+
+// pauseHold is why a decided push must not go out after the pause queue ran
+// ("" when it may): the name was paused and held, or its pause is still queued.
+func (k *Keeper) pauseHold(d decide.Decision) string {
+	if h := k.st.Name(d.Label).Hold; h != nil && !h.Released {
+		return h.Code + ": " + h.Reason
+	}
+	if slices.ContainsFunc(k.pauses, func(r pauseReq) bool { return r.asset == d.Asset }) {
+		return HoldD21 + ": a D21 pause is queued"
+	}
+	return ""
 }
 
 // processPauses sends queued pauses in order. It stops (leaving the rest

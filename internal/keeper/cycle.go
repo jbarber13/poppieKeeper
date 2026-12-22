@@ -116,15 +116,15 @@ func (k *Keeper) push(ctx context.Context, c *cycle) {
 // submit sends the pushes in chunks of the profile's max batch. A chunk
 // whose estimate reverts with an error naming one of its assets drops that
 // name (batch_revert) and is estimated again; any other failure fails the
-// chunk. Between chunks the pause queue goes first (K-61). parent is the
-// process context: on shutdown the remaining chunks are abandoned.
+// chunk. Before every chunk the pause queue goes first (K-61), and names it
+// paused or still holds are dropped: a push would unpause them (K-64).
+// parent is the process context: pauses are not bound by the run timeout,
+// and on shutdown the remaining chunks are abandoned.
 func (k *Keeper) submit(parent, ctx context.Context, c *cycle, pushes []decide.Decision) {
 	c.priced = len(pushes)
 	for i := 0; i < len(pushes); i += k.p.Sender.MaxBatch {
 		chunk := slices.Clone(pushes[i:min(i+k.p.Sender.MaxBatch, len(pushes))])
-		if i > 0 {
-			k.preempt(ctx)
-		}
+		k.preempt(parent)
 		if parent.Err() != nil || k.st.Halt.Tripped {
 			why := "cycle stopped: shutting down"
 			if parent.Err() == nil {
@@ -135,6 +135,14 @@ func (k *Keeper) submit(parent, ctx context.Context, c *cycle, pushes []decide.D
 			}
 			return
 		}
+		chunk = slices.DeleteFunc(chunk, func(d decide.Decision) bool {
+			why := k.pauseHold(d)
+			if why != "" {
+				c.priced--
+				k.skip(c, d, decide.CodeOperatorHold, why, k.now())
+			}
+			return why != ""
+		})
 		k.sendChunk(parent, ctx, c, chunk)
 	}
 }
