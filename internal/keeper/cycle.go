@@ -117,7 +117,8 @@ func (k *Keeper) push(ctx context.Context, c *cycle) {
 // whose estimate reverts with an error naming one of its assets drops that
 // name (batch_revert) and is estimated again; any other failure fails the
 // chunk. Before every chunk the pause queue goes first (K-61), and names it
-// paused or still holds are dropped: a push would unpause them (K-64).
+// paused or still holds, or that are paused at the head by now, are dropped:
+// a push would unpause them (K-64).
 // parent is the process context: pauses are not bound by the run timeout,
 // and on shutdown the remaining chunks are abandoned.
 func (k *Keeper) submit(parent, ctx context.Context, c *cycle, pushes []decide.Decision) {
@@ -143,7 +144,59 @@ func (k *Keeper) submit(parent, ctx context.Context, c *cycle, pushes []decide.D
 			}
 			return why != ""
 		})
+		chunk, err := k.dropPaused(ctx, c, chunk)
+		if err != nil {
+			k.failChunk(parent, c, chunk, err)
+			continue
+		}
 		k.sendChunk(parent, ctx, c, chunk)
+	}
+}
+
+// dropPaused drops the names paused since the cycle's pinned block (one
+// paused at that block is only pushed with its hold released): a push would
+// undo the pause. The next cycle sees the pause and holds the name. A failed
+// read fails the chunk like a failed send, halt streak included.
+func (k *Keeper) dropPaused(ctx context.Context, c *cycle, chunk []decide.Decision) ([]decide.Decision, error) {
+	if len(chunk) == 0 {
+		return nil, nil
+	}
+	addrs := make([]common.Address, len(chunk))
+	for i, d := range chunk {
+		addrs[i] = d.Asset
+	}
+	head, err := k.d.Client.Head(ctx)
+	if err != nil {
+		return chunk, fmt.Errorf("paused re-read: %w", err)
+	}
+	cfg, err := k.oracle.Configs(ctx, head, addrs)
+	if err != nil {
+		return chunk, fmt.Errorf("paused re-read: %w", err)
+	}
+	return slices.DeleteFunc(chunk, func(d decide.Decision) bool {
+		if h := k.st.Name(d.Label).Hold; !cfg[d.Asset].Paused || (h != nil && h.Released) {
+			return false
+		}
+		c.priced--
+		k.skip(c, d, decide.CodeOperatorHold, fmt.Sprintf("paused on the oracle after block %d", d.Block), k.now())
+		return true
+	}), nil
+}
+
+// failChunk records a chunk that did not land.
+func (k *Keeper) failChunk(parent context.Context, c *cycle, chunk []decide.Decision, err error) {
+	if parent.Err() != nil {
+		// Shutting down: the chunk is abandoned, not failed (it may
+		// still land; the next start reads the nonce and the oracle).
+		for _, d := range chunk {
+			c.run.Skipped = append(c.run.Skipped, state.Skip{Label: d.Label, Code: decide.CodeChunkFailed, Reason: "abandoned at shutdown: " + err.Error()})
+		}
+		return
+	}
+	k.log.Error("push chunk failed", "event", "chunk_failed", "size", len(chunk), "error", err.Error())
+	now := k.now()
+	for _, d := range chunk {
+		k.skip(c, d, decide.CodeChunkFailed, err.Error(), now)
 	}
 }
 
@@ -168,19 +221,8 @@ func (k *Keeper) sendChunk(parent, ctx context.Context, c *cycle, chunk []decide
 				continue
 			}
 		}
-		if err != nil && parent.Err() != nil {
-			// Shutting down: the chunk is abandoned, not failed (it may
-			// still land; the next start reads the nonce and the oracle).
-			for _, d := range chunk {
-				c.run.Skipped = append(c.run.Skipped, state.Skip{Label: d.Label, Code: decide.CodeChunkFailed, Reason: "abandoned at shutdown: " + err.Error()})
-			}
-			return
-		}
 		if err != nil {
-			k.log.Error("push chunk failed", "event", "chunk_failed", "size", len(chunk), "error", err.Error())
-			for _, d := range chunk {
-				k.skip(c, d, decide.CodeChunkFailed, err.Error(), now)
-			}
+			k.failChunk(parent, c, chunk, err)
 			return
 		}
 		c.landed++

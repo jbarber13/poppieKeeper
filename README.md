@@ -111,7 +111,8 @@ An `AdminPriceForced` on an asset that was not paused at that block is answered 
 the keeper key (at most 5 per rolling hour; beyond that `emergency_pause_rate_limited` pages and nothing is sent).
 It ignores the halt latch, the balance floor and second sources, waits while the sequencer is down, and goes before
 every chunk of a push, the first included; a name it paused, or whose pause is still queued, is dropped from that push
-(`operator_hold`). Only the reads of a running cycle are not interrupted. Queued pauses are part of the state
+(`operator_hold`), as is a name found paused in a re-read at the head just before its chunk; if that read fails the
+chunk is not sent (`chunk_failed`). Only the reads of a running cycle are not interrupted. Queued pauses are part of the state
 (`d21.pending`), so a restart sends them. A landed pause pages `emergency_pause_sent` and holds the name until an operator
 releases it; an asset someone else paused first is held the same way and pages `operator_hold_set`. A legitimate price fix therefore goes:
 

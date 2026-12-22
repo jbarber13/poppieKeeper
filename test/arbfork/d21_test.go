@@ -146,6 +146,51 @@ func TestD21PausedByOthers(t *testing.T) {
 	require.Equal(t, []string{decide.CodeOperatorHoldSet}, h.logs.pages())
 }
 
+// TestPushKeepsMidCyclePause: an admin pause and re-seed after the cycle's
+// pinned block, with no forced price on an unpaused asset, is not undone by
+// the push; the next cycle holds the name and pages.
+func TestPushKeepsMidCyclePause(t *testing.T) {
+	assets := pickReality("rAAPL", "rSPY")
+	h := newHarness(t, assets)
+	h.refreshFeeds(fakes.StatusRegular)
+	require.Len(t, h.run().Pushed, 2)
+	h.refreshFeeds(fakes.StatusRegular)
+	h.mine()
+	h.sync()
+	a := assets[0]
+	seed := h.lastPrice(a)
+	h.adminPause(a.Address)
+	h.adminSetPrice(a.Address, seed)
+	res := h.k.Cycle(h.ctx)
+	require.Equal(t, []string{"rSPY"}, res.Pushed)
+	require.Equal(t, decide.CodeOperatorHold, skipCode(res, a.Label))
+	paused, _ := h.assetConfig(a.Address)
+	require.True(t, paused)
+
+	h.refreshFeeds(fakes.StatusRegular)
+	require.Equal(t, decide.CodeOperatorHold, skipCode(h.run(), a.Label))
+	require.Equal(t, []string{decide.CodeOperatorHoldSet}, h.logs.pages())
+}
+
+// TestPushNeedsPausedRead: a chunk whose names' pause state cannot be read
+// at the head is not sent, though the send path itself works.
+func TestPushNeedsPausedRead(t *testing.T) {
+	h := newHarnessWith(t, pickReality("rAAPL", "rSPY"), harnessOpts{quorum: true, profile: func(p *profile.Profile) { p.Sender.MaxBatch = 1 }})
+	h.refreshFeeds(fakes.StatusRegular)
+	h.proxy.onEstimate(func([]byte) error { // the first chunk is on its way: eth_call loses its quorum
+		for i, r := range h.replicas {
+			r.mu.Lock()
+			r.lie = byte(i + 1)
+			r.mu.Unlock()
+		}
+		return nil
+	})
+	res := h.run()
+	require.Equal(t, []string{"rAAPL"}, res.Pushed)
+	require.Equal(t, decide.CodeChunkFailed, skipCode(res, "rSPY"))
+	require.Zero(t, h.k.State().Halt.FailureStreak)
+}
+
 // TestD21RateLimit: six forced prices in an hour pause five assets; the
 // sixth pages emergency_pause_rate_limited and is not paused.
 func TestD21RateLimit(t *testing.T) {
