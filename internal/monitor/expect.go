@@ -27,9 +27,8 @@ type Config struct {
 	FreezeKeys []common.Address `json:"freeze_keys"`
 	// GuardianKeys are the freeze keys that must hold P1 GUARDIAN_ROLE (the
 	// rest are cap keys).
-	GuardianKeys  []common.Address `json:"guardian_keys,omitempty"`
-	StandbyKeeper *common.Address  `json:"standby_keeper"`
-	RFQPayout     common.Address   `json:"rfq_payout"`
+	GuardianKeys []common.Address `json:"guardian_keys,omitempty"`
+	RFQPayout    common.Address   `json:"rfq_payout"`
 	// ConfigFlags are the hubs' expected EVK config flags (bit 0:
 	// CFG_DONT_SOCIALIZE_DEBT).
 	ConfigFlags uint32 `json:"config_flags"`

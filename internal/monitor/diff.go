@@ -198,8 +198,8 @@ func (df *Differ) Diff(ctx context.Context, at issuer.Block, now time.Time, mult
 	for _, k := range e.C.FreezeKeys {
 		balance("M-82", k, "freeze key", Page, e.C.FreezeFloor(balanceFloor))
 	}
-	if s := e.C.StandbyKeeper; s != nil {
-		balance("M-82", *s, "standby keeper", Page, balanceFloor)
+	for _, s := range e.Profile.StandbyKeepers {
+		balance("M-82", s, "standby keeper", Page, balanceFloor)
 	}
 
 	calls := make([]multicall.Call3, len(d.reads))

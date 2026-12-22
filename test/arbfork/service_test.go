@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/require"
 
 	"github.com/oku-trade/poppie/internal/decide"
@@ -17,6 +18,35 @@ import (
 	"github.com/oku-trade/poppie/internal/state"
 	"github.com/oku-trade/poppie/test/arbfork/fakes"
 )
+
+// TestStandbyKeeper (K-59B, runbook R4): a listed standby starts and pushes
+// once setKeeper made it the oracle's keeper, not before; a signer the
+// profile does not list refuses even as the oracle's keeper.
+func TestStandbyKeeper(t *testing.T) {
+	h := newHarness(t, pickReality("rAAPL"))
+	h.stop()
+	standby, unlisted := newKey(t), newKey(t)
+	h.p.StandbyKeepers = []common.Address{standby.Address()}
+	setKeeper := func(a common.Address) {
+		h.sendAs(common.HexToAddress(anvilAdmin), h.oracle, cd("setKeeper(address)", aw(a)))
+	}
+	h.signer = standby
+	_, err := h.tryKeeper("")
+	require.ErrorContains(t, err, "keeper mismatch", "setKeeper has not landed")
+
+	setKeeper(unlisted.Address())
+	h.signer = unlisted
+	_, err = h.tryKeeper("")
+	require.ErrorContains(t, err, "keeper mismatch", "not in the profile")
+
+	setKeeper(standby.Address())
+	h.signer = standby
+	h.call("anvil_setBalance", standby.Address(), "0x8AC7230489E80000")
+	h.startKeeper()
+	h.refreshFeeds(fakes.StatusRegular)
+	res := h.run()
+	require.Equal(t, []string{"rAAPL"}, res.Pushed, "%+v", res.Skipped)
+}
 
 // TestServiceLoop runs the service as deployed (Run: follower, push ticker,
 // operator log, HTTP) and checks the first cycle runs once the follower is

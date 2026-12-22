@@ -177,8 +177,8 @@ func Run(in Input) Output {
 		alert(CodeHalted, "", st.Halt.Reason)
 		return out
 	}
-	if snap.Signer != p.ExpectedKeeper || snap.Keeper != snap.Signer {
-		return fail(CodeKeeperMismatch, fmt.Sprintf("signer %s, profile keeper %s, oracle keeper %s", snap.Signer.Hex(), p.ExpectedKeeper.Hex(), snap.Keeper.Hex()))
+	if !p.AllowsKeeper(snap.Signer) || snap.Keeper != snap.Signer {
+		return fail(CodeKeeperMismatch, fmt.Sprintf("signer %s, profile keeper %s (standby %v), oracle keeper %s", snap.Signer.Hex(), p.ExpectedKeeper.Hex(), p.StandbyKeepers, snap.Keeper.Hex()))
 	}
 	if snap.Balance == nil || snap.Balance.Cmp(p.Keeper.BalanceFloorWei.Int) < 0 {
 		return fail(CodeInsufficientFund, fmt.Sprintf("keeper balance %v wei below floor %s", snap.Balance, p.Keeper.BalanceFloorWei))

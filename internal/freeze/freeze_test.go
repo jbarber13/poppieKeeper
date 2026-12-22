@@ -675,7 +675,7 @@ func TestConfigOf(t *testing.T) {
 	exp, err := monitor.Load(p)
 	require.NoError(t, err)
 	standby := common.HexToAddress("0x5b")
-	exp.C.StandbyKeeper = &standby
+	p.StandbyKeepers = []common.Address{standby}
 	h := exp.M.Hubs[0]
 	second := h
 	second.Address = hubC

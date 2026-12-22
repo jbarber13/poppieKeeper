@@ -84,8 +84,8 @@ func ConfigOf(exp *monitor.Expect, expectedKeeper common.Address) Config {
 	c := Config{P1: m.P1.Address, Oracle: m.Oracle.Address, Governor: exp.C.Governor, HookOps: map[common.Address]uint32{},
 		HubsOf: map[common.Address][]common.Address{}, Forbidden: map[string]common.Address{"keeper (profile expected_keeper)": expectedKeeper,
 			"keeper (manifest)": m.Roles.OracleKeeper, "oracle admin (manifest)": m.Roles.OracleAdmin}}
-	if s := exp.C.StandbyKeeper; s != nil {
-		c.Forbidden["standby keeper"] = *s
+	for i, s := range exp.Profile.StandbyKeepers {
+		c.Forbidden[fmt.Sprintf("standby keeper %d (profile)", i)] = s
 	}
 	for _, h := range m.Hubs {
 		c.Hubs = append(c.Hubs, h.Address)

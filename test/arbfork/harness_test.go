@@ -279,19 +279,25 @@ func (h *harness) startKeeper() {
 // address, "" for none).
 func (h *harness) newKeeper(listen string) *keeper.Keeper {
 	h.t.Helper()
+	k, err := h.tryKeeper(listen)
+	require.NoError(h.t, err, "keeper start; logs:\n%s", h.logs.String())
+	return k
+}
+
+// tryKeeper is newKeeper with the start-up error.
+func (h *harness) tryKeeper(listen string) (*keeper.Keeper, error) {
+	h.t.Helper()
 	reg, err := issuer.NewRegistry(reality.New(h.p))
 	require.NoError(h.t, err)
 	var sources []quotes.Source
 	if !h.p.StockGate.Off && !h.noSource {
 		sources = []quotes.Source{quotes.NewAlpacaAt(h.alpaca.URL, "k", "s")}
 	}
-	k, err := keeper.New(h.ctx, keeper.Deps{
+	return keeper.New(h.ctx, keeper.Deps{
 		Profile: h.p, Client: h.client, Signer: h.signer, Store: h.store,
 		Streams: datastreams.NewAt(h.ds.URL, "u", "s", h.p.DataStreams.FetchConcurrency),
 		Quotes:  sources, Issuers: reg, Alerts: alert.NewRouter(h.log, h.p.Name, nil), Log: h.log, Now: h.now, Listen: listen,
 	})
-	require.NoError(h.t, err, "keeper start; logs:\n%s", h.logs.String())
-	return k
 }
 
 // seedState applies Reality's real registry logs up to the fork block to the

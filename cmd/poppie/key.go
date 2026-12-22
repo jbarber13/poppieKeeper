@@ -30,8 +30,8 @@ func keyCmd(ctx context.Context, args []string, cfg *config.Config, p *profile.P
 		}
 		defer closeSigner()
 		fmt.Fprintln(out, s.Address().Hex())
-		if s.Address() != p.ExpectedKeeper {
-			fmt.Fprintf(os.Stderr, "warning: profile %s expects keeper %s\n", p.Name, p.ExpectedKeeper.Hex())
+		if !p.AllowsKeeper(s.Address()) {
+			fmt.Fprintf(os.Stderr, "warning: profile %s expects keeper %s (standby %v)\n", p.Name, p.ExpectedKeeper.Hex(), p.StandbyKeepers)
 		}
 		return nil
 	case "authority-smoke":

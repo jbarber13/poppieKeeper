@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"math/big"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -39,8 +40,11 @@ type Profile struct {
 	ChainID        uint64         `json:"chain_id"`
 	Oracle         common.Address `json:"oracle"`
 	ExpectedKeeper common.Address `json:"expected_keeper"`
-	SequencerFeed  common.Address `json:"sequencer_feed"`
-	Multicall      common.Address `json:"multicall"`
+	// StandbyKeepers may sign instead of ExpectedKeeper once the oracle's
+	// keeper() is one of them (failover, K-59B).
+	StandbyKeepers []common.Address `json:"standby_keepers,omitempty"`
+	SequencerFeed  common.Address   `json:"sequencer_feed"`
+	Multicall      common.Address   `json:"multicall"`
 	// MulticallMaxCalls caps calls per aggregate3.
 	MulticallMaxCalls int         `json:"multicall_max_calls"`
 	Cadence           Duration    `json:"cadence"`
@@ -352,6 +356,16 @@ func (p *Profile) Validate() error {
 			bad("%s: zero address", f)
 		}
 	}
+	for i, a := range p.StandbyKeepers {
+		switch {
+		case a == (common.Address{}):
+			bad("standby_keepers[%d]: zero address", i)
+		case a == p.ExpectedKeeper:
+			bad("standby_keepers[%d]: %s is expected_keeper", i, a.Hex())
+		case slices.Contains(p.StandbyKeepers[:i], a):
+			bad("standby_keepers[%d]: duplicate address %s", i, a.Hex())
+		}
+	}
 	positive := map[string]time.Duration{
 		"cadence": p.Cadence.Duration, "keeper.run_timeout": p.Keeper.RunTimeout.Duration,
 		"keeper.sequencer_grace": p.Keeper.SequencerGrace.Duration, "keeper.max_head_lag": p.Keeper.MaxHeadLag.Duration,
@@ -519,6 +533,12 @@ func (r Reality) validate() []error {
 		errs = append(errs, fmt.Errorf("reality.ratio_tolerance must be a fraction in (0, 1)"))
 	}
 	return errs
+}
+
+// AllowsKeeper reports whether a may sign for this profile: the expected keeper or a
+// standby (K-58, K-59B).
+func (p *Profile) AllowsKeeper(a common.Address) bool {
+	return a == p.ExpectedKeeper || slices.Contains(p.StandbyKeepers, a)
 }
 
 // Asset returns the asset with label.

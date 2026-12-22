@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/oku-trade/poppie/internal/issuer"
+	"github.com/oku-trade/poppie/internal/profile"
 )
 
 // world answers the diff's reads as the manifest expects them; over replaces
@@ -351,6 +352,19 @@ func TestDiffStaleUsesCalendar(t *testing.T) {
 		require.Len(t, fs, 1, name)
 		require.Equal(t, "M-22", fs[0].ID, name)
 	}
+}
+
+// The profile's standby keepers are held to the keeper's floor (M-82).
+func TestDiffStandbyBalance(t *testing.T) {
+	standby := common.HexToAddress("0x5b")
+	e := fixtureExpect(t, func(_ *Manifest, _ *Config, p *profile.Profile) { p.StandbyKeepers = []common.Address{standby} })
+	mc := common.HexToAddress("0xca11")
+	w := &world{e: e, now: tradingNow, over: map[string][]byte{"getEthBalance(address)@" + mc.Hex() + "@" + standby.Hex(): ws(1)}}
+	fs, err := (&Differ{Exp: e, Call: routes{w}}).Diff(context.Background(), issuer.Block{Number: 1, Time: tradingNow}, tradingNow, mc, big.NewInt(5e15), big.NewInt(5e15))
+	require.NoError(t, err)
+	require.Len(t, fs, 1)
+	require.Equal(t, want{"M-82", Page, None}, want{fs[0].ID, fs[0].Sev, fs[0].Trigger})
+	require.Equal(t, standby, fs[0].Contract)
 }
 
 // A freeze key's M-82 floor is its own (a pause costs ~0.00002 ETH), not the keeper's.

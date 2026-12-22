@@ -92,8 +92,8 @@ type Keeper struct {
 }
 
 // New loads the state (fail closed), runs the startup checks (chain id in
-// Dial; the oracle has code; signer == profile keeper == oracle.keeper()) and
-// takes the nonce.
+// Dial; the oracle has code; the signer is the profile's keeper or a standby,
+// and oracle.keeper()) and takes the nonce.
 func New(ctx context.Context, d Deps) (*Keeper, error) {
 	if d.Now == nil {
 		d.Now = time.Now
@@ -131,8 +131,8 @@ func New(ctx context.Context, d Deps) (*Keeper, error) {
 	if err != nil {
 		return nil, err
 	}
-	if s := d.Signer.Address(); s != p.ExpectedKeeper || r.Keeper != s {
-		return nil, fmt.Errorf("keeper mismatch: signer %s, profile keeper %s, oracle keeper() %s", s.Hex(), p.ExpectedKeeper.Hex(), r.Keeper.Hex())
+	if s := d.Signer.Address(); !p.AllowsKeeper(s) || r.Keeper != s {
+		return nil, fmt.Errorf("keeper mismatch: signer %s, profile keeper %s (standby %v), oracle keeper() %s", s.Hex(), p.ExpectedKeeper.Hex(), p.StandbyKeepers, r.Keeper.Hex())
 	}
 	if k.sender, err = chain.NewSender(ctx, d.Client, d.Signer, p); err != nil {
 		return nil, err
