@@ -258,7 +258,7 @@ func TestFreezeInstanceC(t *testing.T) {
 	sp.Sender.ConfirmTimeout = profile.Duration{Duration: 10 * time.Second}
 	for name, key := range map[string]*chain.Local{"no ETH": broke, "role revoked": revoked} {
 		var pages []monitor.Finding
-		snd, err := chain.NewSender(ctx, client, key, &sp)
+		snd, err := chain.NewBroadcastSender(ctx, client, key, &sp)
 		require.NoError(t, err)
 		svc, err := freeze.New(ctx, cfg, client, snd, nil, func(fs []monitor.Finding) { pages = append(pages, fs...) }, log, time.Now)
 		require.NoError(t, err)
@@ -301,11 +301,11 @@ func newFreeze(t *testing.T, ctx context.Context, c *chain.Client, p *profile.Pr
 	tick, renew time.Duration, route func([]monitor.Finding), log *slog.Logger) *freeze.Service {
 	sp := *p
 	sp.Sender.ConfirmTimeout = profile.Duration{Duration: 10 * time.Second}
-	g, err := chain.NewSender(ctx, c, guardian, &sp)
+	g, err := chain.NewBroadcastSender(ctx, c, guardian, &sp)
 	require.NoError(t, err)
 	var k freeze.Sender
 	if caps != nil {
-		k, err = chain.NewSender(ctx, c, caps, &sp)
+		k, err = chain.NewBroadcastSender(ctx, c, caps, &sp)
 		require.NoError(t, err)
 	}
 	cfg := freeze.ConfigOf(exp, p.ExpectedKeeper)

@@ -123,7 +123,7 @@ func (w *Watcher) Start(ctx context.Context) {
 	fctx, stop := context.WithCancel(ctx)
 	w.stop, w.batches = stop, make(chan chain.Batch, 4)
 	f := chain.NewFollower(w.d.Client, w.d.Exp.Profile, issuer.Filter{Addresses: w.d.Exp.Addresses(), Topics: w.dec.Topics()})
-	f.Pin(w.d.Exp.C.Pin(), w.d.Exp.C.PollEvery())
+	f.Monitor(w.d.Exp.C.Pin(), w.d.Exp.C.PollEvery())
 	out, cursor := w.batches, w.st.Cursor
 	go func() {
 		if err := f.Run(fctx, cursor, out); err != nil && fctx.Err() == nil && !errors.Is(err, chain.ErrReorg) {

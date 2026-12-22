@@ -214,7 +214,7 @@ func (n *node) pin() issuer.Block {
 
 func (n *node) sender(wait, poll time.Duration) *Sender {
 	n.t.Helper()
-	s, err := newSender(n.ctx, n.c, n.keeper, n.p, wait, poll)
+	s, err := newSender(n.ctx, n.c, n.keeper, n.p, wait, poll, false)
 	require.NoError(n.t, err)
 	return s
 }
@@ -360,7 +360,7 @@ func TestAnvilGuardRevertNamesAsset(t *testing.T) {
 	// Not the keeper: a revert without an asset.
 	other, err := NewLocal("ac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80")
 	require.NoError(t, err)
-	s2, err := newSender(n.ctx, n.c, other, n.p, time.Second, 100*time.Millisecond)
+	s2, err := newSender(n.ctx, n.c, other, n.p, time.Second, 100*time.Millisecond, false)
 	require.NoError(t, err)
 	_, err = s2.Submit(n.ctx, n.push([]common.Address{assetA}, e18(100.6)))
 	require.ErrorAs(t, err, &rev)
@@ -387,7 +387,7 @@ func TestAnvilStartupWaitsForPendingNonce(t *testing.T) {
 	n.call(nil, "evm_setAutomine", false)
 	n.signTransfer(0, big.NewInt(10e9))
 
-	_, err := newSender(n.ctx, n.c, n.keeper, n.p, 300*time.Millisecond, 50*time.Millisecond)
+	_, err := newSender(n.ctx, n.c, n.keeper, n.p, 300*time.Millisecond, 50*time.Millisecond, false)
 	require.ErrorContains(t, err, "1 pending transaction(s) (nonce 0, pending 1)")
 
 	go func() { time.Sleep(300 * time.Millisecond); _ = n.rpc.Call(nil, "evm_mine") }()

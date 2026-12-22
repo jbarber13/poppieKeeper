@@ -5,6 +5,7 @@ import (
 	"context"
 	"log/slog"
 	"math/big"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -208,8 +209,9 @@ func (r *rpcRig) release(ctx context.Context) {
 
 // TestDrillRPCOutage (Monitor.md 5.11 item 5): the watcher and the freeze
 // service read through three quorum endpoints. One dead endpoint: a
-// trigger is still detected and frozen, and nothing pages M-86 while the
-// quorum holds; a lying one raises the M-86 dissent alert. Two dead: the
+// trigger is still detected and frozen, nothing pages M-86 while the
+// quorum holds, and the dead endpoint alerts M-86; a lying one raises the
+// M-86 dissent alert. Two dead: the
 // watcher pages M-86 (no quorum) instead of reporting a clean diff, holds
 // its cursor, and freezes on the trigger staged meanwhile once one is back.
 func TestDrillRPCOutage(t *testing.T) {
@@ -225,7 +227,9 @@ func TestDrillRPCOutage(t *testing.T) {
 	r.w.Diff(ctx)
 	r.w.Heartbeat(ctx)
 	require.Empty(t, r.ob.found("M-86", "page"), "quorum holds with one endpoint dead")
-	t.Logf("one endpoint dead: M-86 findings %v", r.ob.found("M-86", ""))
+	require.True(t, slices.ContainsFunc(r.ob.found("M-86", "alert"), func(f map[string]any) bool {
+		return f["name"] == "rpc endpoint down" && f["subject"] == "rpc2"
+	}), "the dead endpoint alerts")
 	r.px[2].set(up)
 	r.release(ctx)
 
@@ -237,9 +241,7 @@ func TestDrillRPCOutage(t *testing.T) {
 	r.px[1].mu.Lock()
 	r.px[1].lie = 0
 	r.px[1].mu.Unlock()
-	dissent := r.ob.found("M-86", "alert")
-	require.NotEmpty(t, dissent)
-	require.Equal(t, "rpc dissent", dissent[len(dissent)-1]["name"])
+	require.True(t, slices.ContainsFunc(r.ob.found("M-86", "alert"), func(f map[string]any) bool { return f["name"] == "rpc dissent" }))
 
 	r.px[1].set(drop)
 	r.px[2].set(drop)
@@ -253,6 +255,26 @@ func TestDrillRPCOutage(t *testing.T) {
 	require.NoError(t, r.w.Sync(ctx))
 	r.detected(tx)
 	eventually(t, "pause after the quorum is back", r.paused)
+}
+
+// TestDrillPrimaryDown (Monitor.md 2.2): the first endpoint (the keeper's
+// primary: sends, logs, nonces) is dead. Logs come from the others and the
+// pause is broadcast to them: a trigger is detected, frozen, and lands.
+func TestDrillPrimaryDown(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r := newRPCRig(t, ctx)
+	r.px[0].set(drop)
+	tx := r.stage(r.o, cd("setKeeper(address)", aw(common.HexToAddress("0xdead"))))
+	sctx, scancel := context.WithTimeout(ctx, time.Minute)
+	defer scancel()
+	require.NoError(t, r.w.Sync(sctx), "logs read with the primary dead")
+	r.detected(tx)
+	outcome := timingLine(t, r.ob.logs, tx, "pause")["outcome"].(string)
+	require.True(t, strings.HasPrefix(outcome, "paused until"), outcome)
+	require.True(t, r.paused())
+	require.Empty(t, r.ob.found("M-87", ""))
+	r.px[0].set(up)
 }
 
 // TestDrillRPCBlackhole (Monitor.md 3.3, 5.11 item 5): one of three quorum

@@ -50,12 +50,13 @@ type Follower struct {
 	rng      uint64
 	depth    uint64
 	poll     time.Duration
+	union    bool
 }
 
-// Pin follows up to head minus depth (not the profile's pin depth),
-// polling every poll (the monitor).
-func (f *Follower) Pin(depth uint64, poll time.Duration) {
-	f.depth, f.poll = depth, poll
+// Monitor follows up to head minus depth (not the profile's pin depth),
+// polls every poll, and reads logs from every endpoint (Client.LogsUnion).
+func (f *Follower) Monitor(depth uint64, poll time.Duration) {
+	f.depth, f.poll, f.union = depth, poll, true
 }
 
 // NewFollower follows every filter (the union of addresses and topics in one
@@ -163,7 +164,12 @@ func (f *Follower) step(ctx context.Context, cur state.Cursor) (b *Batch, more b
 	if err != nil {
 		return nil, false, err
 	}
-	logs, err := f.c.Logs(ctx, from, to, f.addrs, f.topics)
+	var logs []types.Log
+	if f.union {
+		logs, err = f.c.LogsUnion(ctx, from, to, end.Hash, f.addrs, f.topics)
+	} else {
+		logs, err = f.c.Logs(ctx, from, to, f.addrs, f.topics)
+	}
 	if err != nil {
 		if rangeLimited(err) && f.rng > 1 {
 			f.rng /= 2
@@ -171,16 +177,18 @@ func (f *Follower) step(ctx context.Context, cur state.Cursor) (b *Batch, more b
 		}
 		return nil, false, err
 	}
-	// The range end must not have changed while the logs were read, and the
-	// log endpoint must hold the block the read quorum agreed on (K-72).
-	again, err := f.c.LogsBlockAt(ctx, to)
-	switch {
-	case err != nil:
-		return nil, true, err
-	case again.Hash != end.Hash && f.c.SharedLogs():
-		return nil, true, nil
-	case again.Hash != end.Hash:
-		return nil, false, fmt.Errorf("%w: block %d is %s on the log endpoint, %s by the read quorum", ErrLogMismatch, to, again.Hash.Hex(), end.Hash.Hex())
+	if !f.union {
+		// The range end must not have changed while the logs were read, and
+		// the log endpoint must hold the block the read quorum agreed on (K-72).
+		again, err := f.c.LogsBlockAt(ctx, to)
+		switch {
+		case err != nil:
+			return nil, true, err
+		case again.Hash != end.Hash && f.c.SharedLogs():
+			return nil, true, nil
+		case again.Hash != end.Hash:
+			return nil, false, fmt.Errorf("%w: block %d is %s on the log endpoint, %s by the read quorum", ErrLogMismatch, to, again.Hash.Hex(), end.Hash.Hex())
+		}
 	}
 	kept := logs[:0]
 	for _, l := range logs {

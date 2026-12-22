@@ -2,14 +2,18 @@ package chain
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math/big"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/rpc"
 
 	"github.com/oku-trade/poppie/internal/profile"
 )
@@ -70,23 +74,32 @@ type Sender struct {
 	oracle common.Address
 	nonce  uint64
 	poll   time.Duration
+	// all: broadcast to every read endpoint, and ask the next endpoint
+	// when one fails a node-local query (the freeze senders).
+	all bool
 }
 
 // NewSender reads the signer's nonce. If a transaction is pending (pending
 // nonce above latest) it waits a bounded time for it to land, then fails.
 func NewSender(ctx context.Context, c *Client, s Signer, p *profile.Profile) (*Sender, error) {
-	return newSender(ctx, c, s, p, pendingWait, time.Second)
+	return newSender(ctx, c, s, p, pendingWait, time.Second, false)
 }
 
-func newSender(ctx context.Context, c *Client, s Signer, p *profile.Profile, wait, poll time.Duration) (*Sender, error) {
-	x := &Sender{c: c, signer: s, cfg: p.Sender, oracle: p.Oracle, poll: poll}
+// NewBroadcastSender is a sender that broadcasts every transaction to every
+// read endpoint and does not depend on the first one (Monitor.md 2.2).
+func NewBroadcastSender(ctx context.Context, c *Client, s Signer, p *profile.Profile) (*Sender, error) {
+	return newSender(ctx, c, s, p, pendingWait, time.Second, true)
+}
+
+func newSender(ctx context.Context, c *Client, s Signer, p *profile.Profile, wait, poll time.Duration, all bool) (*Sender, error) {
+	x := &Sender{c: c, signer: s, cfg: p.Sender, oracle: p.Oracle, poll: poll, all: all}
 	deadline := time.Now().Add(wait)
 	for {
-		latest, err := c.NonceAt(ctx, s.Address(), "latest")
+		latest, err := x.nonceAt(ctx, "latest")
 		if err != nil {
 			return nil, err
 		}
-		pending, err := c.NonceAt(ctx, s.Address(), "pending")
+		pending, err := x.nonceAt(ctx, "pending")
 		if err != nil {
 			return nil, err
 		}
@@ -143,7 +156,7 @@ func (x *Sender) Submit(ctx context.Context, call Call) (*Receipt, error) {
 		}
 		// No receipt in time. If the nonce moved past ours, one of our
 		// transactions (or another sender's) used it.
-		latest, nerr := x.c.NonceAt(ctx, x.signer.Address(), "latest")
+		latest, nerr := x.nonceAt(ctx, "latest")
 		if nerr != nil {
 			return nil, nerr
 		}
@@ -161,7 +174,7 @@ func (x *Sender) Submit(ctx context.Context, call Call) (*Receipt, error) {
 // sync moves the nonce to the chain's latest when they differ (a reorg, or
 // a transaction from elsewhere).
 func (x *Sender) sync(ctx context.Context) error {
-	latest, err := x.c.NonceAt(ctx, x.signer.Address(), "latest")
+	latest, err := x.nonceAt(ctx, "latest")
 	if err != nil {
 		return err
 	}
@@ -169,10 +182,40 @@ func (x *Sender) sync(ctx context.Context) error {
 	return nil
 }
 
+// local runs a node-local query on the primary or, broadcasting, on the
+// first endpoint that answers (a revert is an answer).
+func (x *Sender) local(ctx context.Context, f func(context.Context, *rpc.Client) error) error {
+	if !x.all {
+		return f(ctx, x.c.primary())
+	}
+	var errs []error
+	for _, ep := range x.c.reads {
+		ectx, done := x.c.endpointCtx(ctx)
+		err := f(ectx, ep.rpc)
+		done()
+		if err == nil || revertOf(err) != nil {
+			return err
+		}
+		errs = append(errs, fmt.Errorf("%s: %w", ep.name, err))
+	}
+	return errors.Join(errs...)
+}
+
+func (x *Sender) nonceAt(ctx context.Context, tag string) (uint64, error) {
+	var v hexutil.Uint64
+	err := x.local(ctx, func(ctx context.Context, rc *rpc.Client) error {
+		return rc.CallContext(ctx, &v, "eth_getTransactionCount", x.signer.Address(), tag)
+	})
+	if err != nil {
+		return 0, fmt.Errorf("rpc: nonce (%s): %w", tag, err)
+	}
+	return uint64(v), nil
+}
+
 func (x *Sender) estimate(ctx context.Context, call Call) (uint64, error) {
 	var v hexutil.Uint64
 	arg := map[string]any{"from": x.signer.Address(), "to": call.To, "data": hexutil.Bytes(call.Data)}
-	if err := x.c.primary().CallContext(ctx, &v, "eth_estimateGas", arg); err != nil {
+	if err := x.local(ctx, func(ctx context.Context, rc *rpc.Client) error { return rc.CallContext(ctx, &v, "eth_estimateGas", arg) }); err != nil {
 		if rev := revertOf(err); rev != nil {
 			return 0, rev
 		}
@@ -184,8 +227,11 @@ func (x *Sender) estimate(ctx context.Context, call Call) (uint64, error) {
 // broadcast prices, signs and sends one transaction at nonce. With prev set,
 // it resends prev unless the recomputed fee is higher.
 func (x *Sender) broadcast(ctx context.Context, call Call, nonce, gas uint64, prev *types.Transaction) (*types.Transaction, error) {
-	h, err := getHeader(ctx, x.c.primary(), "eth_getBlockByNumber", "latest")
-	if err != nil {
+	var h header
+	if err := x.local(ctx, func(ctx context.Context, rc *rpc.Client) (err error) {
+		h, err = getHeader(ctx, rc, "eth_getBlockByNumber", "latest")
+		return err
+	}); err != nil {
 		return nil, err
 	}
 	if h.BaseFee == nil {
@@ -212,11 +258,39 @@ func (x *Sender) broadcast(ctx context.Context, call Call, nonce, gas uint64, pr
 	if err != nil {
 		return nil, err
 	}
-	var hash common.Hash
-	if err := x.c.primary().CallContext(ctx, &hash, "eth_sendRawTransaction", hexutil.Bytes(raw)); err != nil && !alreadyKnown(err) {
+	if err := x.send(ctx, raw); err != nil {
 		return nil, fmt.Errorf("rpc: send: %w", err)
 	}
 	return tx, nil
+}
+
+// send sends raw on the primary or, broadcasting, on every read endpoint:
+// one that accepts it (or already knows it) is enough.
+func (x *Sender) send(ctx context.Context, raw []byte) error {
+	eps := []*endpoint{x.c.reads[0]}
+	if x.all {
+		eps = x.c.reads
+	}
+	errs := make([]error, len(eps))
+	var wg sync.WaitGroup
+	for i, ep := range eps {
+		wg.Go(func() {
+			ectx, done := x.c.endpointCtx(ctx)
+			defer done()
+			var hash common.Hash
+			if err := ep.rpc.CallContext(ectx, &hash, "eth_sendRawTransaction", hexutil.Bytes(raw)); err != nil && !alreadyKnown(err) {
+				errs[i] = fmt.Errorf("%s: %w", ep.name, err)
+			}
+		})
+	}
+	wg.Wait()
+	if slices.Contains(errs, nil) {
+		return nil
+	}
+	if len(errs) == 1 {
+		return errors.Unwrap(errs[0])
+	}
+	return errors.Join(errs...)
 }
 
 func alreadyKnown(err error) bool {

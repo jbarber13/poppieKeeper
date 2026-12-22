@@ -5,6 +5,7 @@
 package chain
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -455,6 +456,81 @@ func (c *Client) Logs(ctx context.Context, from, to uint64, addrs []common.Addre
 		return nil, fmt.Errorf("rpc: logs [%d,%d]: %w", from, to, err)
 	}
 	return logs, nil
+}
+
+// LogsUnion runs eth_getLogs over [from, to] on every endpoint and returns
+// the union (by transaction and log index) of the endpoints that also hold
+// block to at hash end: a log is accepted once any of them returns it
+// (Monitor.md 2.2). It fails when none served the range, or with a range
+// limit when any endpoint refused a range of more than one block.
+func (c *Client) LogsUnion(ctx context.Context, from, to uint64, end common.Hash, addrs []common.Address, topics []common.Hash) ([]types.Log, error) {
+	eps := c.reads
+	if !slices.Contains(eps, c.logs) {
+		eps = append(slices.Clone(eps), c.logs)
+	}
+	q := ethereum.FilterQuery{FromBlock: new(big.Int).SetUint64(from), ToBlock: new(big.Int).SetUint64(to), Addresses: addrs}
+	if len(topics) > 0 {
+		q.Topics = [][]common.Hash{topics}
+	}
+	type result struct {
+		logs []types.Log
+		err  error
+	}
+	res := make([]result, len(eps))
+	var wg sync.WaitGroup
+	for i, ep := range eps {
+		wg.Go(func() {
+			ectx, done := c.endpointCtx(ctx)
+			defer done()
+			r := &res[i]
+			if r.err = ep.check(ectx, c.chainID, c.profile); r.err != nil {
+				return
+			}
+			if r.logs, r.err = ethclient.NewClient(ep.rpc).FilterLogs(ectx, q); r.err != nil {
+				r.err = fmt.Errorf("rpc: %s: logs [%d,%d]: %w", ep.name, from, to, r.err)
+				return
+			}
+			h, err := getHeader(ectx, ep.rpc, "eth_getBlockByNumber", hexutil.EncodeUint64(to))
+			if err == nil && h.Hash != end {
+				err = fmt.Errorf("%w: block %d is %s on %s, %s by the read quorum", ErrLogMismatch, to, h.Hash.Hex(), ep.name, end.Hex())
+			}
+			r.err = err
+		})
+	}
+	wg.Wait()
+	var out []types.Log
+	var errs []error
+	seen := map[string]bool{}
+	served := false
+	for i, r := range res {
+		if ctx.Err() == nil {
+			eps[i].note(r.err == nil)
+		}
+		if r.err != nil {
+			if to > from && rangeLimited(r.err) {
+				return nil, r.err
+			}
+			if errors.Is(r.err, ErrLogMismatch) {
+				c.mu.Lock()
+				c.health.Dissent[eps[i].name] = r.err.Error()
+				c.mu.Unlock()
+			}
+			errs = append(errs, r.err)
+			continue
+		}
+		served = true
+		for _, l := range r.logs {
+			if k := fmt.Sprint(l.TxHash.Hex(), l.Index); !seen[k] {
+				seen[k] = true
+				out = append(out, l)
+			}
+		}
+	}
+	if !served {
+		return nil, errors.Join(errs...)
+	}
+	slices.SortFunc(out, func(a, b types.Log) int { return cmp.Or(cmp.Compare(a.BlockNumber, b.BlockNumber), cmp.Compare(a.Index, b.Index)) })
+	return out, nil
 }
 
 // Aggregate runs Multicall3 aggregate3 at the pinned block, in batches of at

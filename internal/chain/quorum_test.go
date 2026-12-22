@@ -238,6 +238,29 @@ func zeros(n int) string {
 	return string(b)
 }
 
+// The monitor's logs are the union over every endpoint that holds the range
+// end at the quorum's hash: a log one provider misses is still accepted, a
+// dead endpoint or one on another fork is skipped (the latter is dissent),
+// and with none serving the poll fails.
+func TestLogsUnion(t *testing.T) {
+	tx := func(l map[string]any, h byte) map[string]any { l["transactionHash"] = common.Hash{h}; return l }
+	a, b := tx(rpcLog(95, 0, 1), 1), tx(rpcLog(96, 3, 1), 2)
+	dead, fork := &fakeNode{head: 100, logs: []map[string]any{a}}, &fakeNode{head: 100, salt: "x", logs: []map[string]any{tx(rpcLog(97, 0, 1), 3)}}
+	c := mustQuorum(t, &fakeNode{head: 100, logs: []map[string]any{a}}, &fakeNode{head: 100, logs: []map[string]any{b, a}}, dead, fork)
+	dead.mu.Lock()
+	dead.down = true
+	dead.mu.Unlock()
+	got, err := c.LogsUnion(context.Background(), 90, 100, blockHash(100), nil, nil)
+	require.NoError(t, err)
+	require.Len(t, got, 2)
+	require.Equal(t, []common.Hash{{1}, {2}}, []common.Hash{got[0].TxHash, got[1].TxHash})
+	require.Contains(t, c.TakeHealth().Dissent, "rpc3")
+
+	c = mustQuorum(t, dead, fork)
+	_, err = c.LogsUnion(context.Background(), 90, 100, blockHash(100), nil, nil)
+	require.ErrorIs(t, err, ErrLogMismatch)
+}
+
 // K-72: the log endpoint must hold the block the read quorum agreed on as
 // the range end; otherwise the poll fails with ErrLogMismatch and the
 // cursor does not move.

@@ -169,7 +169,7 @@ func newFreeze(ctx context.Context, guardianKey, capsKey string, p *profile.Prof
 	sp.Sender.ConfirmTimeout = profile.Duration{Duration: 10 * time.Second}
 	var senders []freeze.Sender
 	for _, s := range signers {
-		x, err := chain.NewSender(ctx, client, s, &sp)
+		x, err := chain.NewBroadcastSender(ctx, client, s, &sp)
 		if err != nil {
 			return nil, err
 		}
