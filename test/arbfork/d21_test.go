@@ -1,6 +1,7 @@
 package arbfork
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -327,6 +328,33 @@ func TestD21QueueSurvivesRestart(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, forced.TxHash, st.D21.Frozen["rAAPL"].Trigger)
 	require.Empty(t, st.D21.Pending)
+}
+
+// TestD21ShutdownIsNoAttempt: as many shutdowns in the middle of a pause
+// send as a pause has attempts neither drop it nor page a failure; the next
+// start sends it.
+func TestD21ShutdownIsNoAttempt(t *testing.T) {
+	h := newHarness(t, pickReality("rAAPL"))
+	a := pickReality("rAAPL")[0]
+	from := h.head() + 1
+	h.adminSetPrice(a.Address, scale(e18, 123, 1))
+	h.logs.Reset()
+	for range 3 {
+		ctx, cancel := context.WithCancel(h.ctx)
+		h.proxy.onEstimate(func([]byte) error { cancel(); return nil })
+		_ = h.k.Sync(ctx) // canceled, or done with the batch it was canceled in
+		require.Error(t, ctx.Err(), "stopped mid-send")
+		h.stop()
+		h.startKeeper()
+	}
+	require.Empty(t, h.oracleEvents(from, "AssetPaused"))
+	pending := h.k.State().D21.Pending
+	require.Len(t, pending, 1)
+	require.Zero(t, pending[0].Attempts)
+	h.proxy.onEstimate(nil)
+	h.sync()
+	require.Len(t, h.oracleEvents(from, "AssetPaused"), 1)
+	require.Equal(t, []string{keeper.CodePauseSent}, h.logs.pages())
 }
 
 // TestOperatorHoldMidCycle: an operator hold appended while a cycle runs is

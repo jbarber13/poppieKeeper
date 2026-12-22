@@ -92,7 +92,7 @@ func (k *Keeper) holdForced(req state.PendingPause, now time.Time) {
 	}
 }
 
-// alreadyPaused settles a queued pause whose asset is paused without us: a
+// alreadyPaused settles a queued pause whose asset is already paused: a
 // push decided before that pause would undo it, so the name is held here and
 // not by the next cycle. A name held for a pause was paged then.
 func (k *Keeper) alreadyPaused(req state.PendingPause, now time.Time) {
@@ -105,7 +105,7 @@ func (k *Keeper) alreadyPaused(req state.PendingPause, now time.Time) {
 	}
 	k.holdForced(req, now)
 	k.route(alert.Alert{Code: decide.CodeOperatorHoldSet, Asset: a.Label, Address: req.Asset, Block: req.Block, Tx: req.Trigger, Subject: subject(req),
-		Detail: "AdminPriceForced on an unpaused asset, found paused before the keeper's own pause; review, re-seed, then `poppie state release`"}, now)
+		Detail: "AdminPriceForced on an unpaused asset, since paused by someone else or by an unconfirmed keeper pause; review, re-seed, then `poppie state release`"}, now)
 }
 
 // processPauses sends queued pauses in order. It stops (leaving the rest
@@ -172,6 +172,12 @@ func (k *Keeper) processPauses(ctx context.Context) {
 		}
 		if err == nil && !slices.Contains(r.Paused, req.Asset) {
 			err = fmt.Errorf("tx %s landed without AssetPaused", r.Hash.Hex())
+		}
+		if err != nil && ctx.Err() != nil {
+			// Shutting down: not an attempt; the next start sends it, or
+			// finds it landed.
+			log.Info("pause send stopped at shutdown: still queued", "error", err.Error())
+			return
 		}
 		if err != nil {
 			req.Attempts++
