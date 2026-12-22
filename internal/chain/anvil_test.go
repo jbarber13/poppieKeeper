@@ -343,10 +343,14 @@ func TestAnvilPushAndPauseLand(t *testing.T) {
 }
 
 // One of three endpoints accepts every request and never answers: a
-// transaction is not held up until that endpoint's 20 s timeout.
+// transaction is not held up until that endpoint's 20 s timeout. Hung first,
+// it costs localTimeout for each of nonce, estimate and header (60 s at the
+// read timeout). The bound leaves room for one receipt poll on which the two
+// healthy endpoints split: that quorum read waits 20 s for the hung one.
 func TestAnvilHungEndpointDoesNotDelaySend(t *testing.T) {
 	n := startNode(t)
 	n.adminSetPrice(assetA, e18(100))
+	n.adminSetPrice(assetB, e18(100))
 	hung := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			ID     json.RawMessage
@@ -360,16 +364,28 @@ func TestAnvilHungEndpointDoesNotDelaySend(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": hexutil.Uint64(n.p.ChainID)})
 	}))
 	t.Cleanup(hung.Close)
-	c, err := Dial(n.ctx, Endpoints{Reads: []string{n.url, n.url + "/", hung.URL}}, n.p)
-	require.NoError(t, err)
-	t.Cleanup(c.Close)
-	s, err := newSender(n.ctx, c, n.keeper, n.p, time.Second, 100*time.Millisecond)
-	require.NoError(t, err)
-	start := time.Now()
-	r, err := s.Submit(n.ctx, n.push([]common.Address{assetA}, e18(101)))
-	require.NoError(t, err)
-	require.Equal(t, []common.Address{assetA}, r.Priced)
-	require.Less(t, time.Since(start), 10*time.Second)
+	for _, tc := range []struct {
+		name  string
+		reads []string
+		asset common.Address
+		limit time.Duration
+	}{
+		{"last", []string{n.url, n.url + "/", hung.URL}, assetA, 10 * time.Second},
+		{"first", []string{hung.URL, n.url, n.url + "/"}, assetB, 40 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, err := Dial(n.ctx, Endpoints{Reads: tc.reads}, n.p)
+			require.NoError(t, err)
+			t.Cleanup(c.Close)
+			s, err := newSender(n.ctx, c, n.keeper, n.p, time.Second, 100*time.Millisecond)
+			require.NoError(t, err)
+			start := time.Now()
+			r, err := s.Submit(n.ctx, n.push([]common.Address{tc.asset}, e18(101)))
+			require.NoError(t, err)
+			require.Equal(t, []common.Address{tc.asset}, r.Priced)
+			require.Less(t, time.Since(start), tc.limit)
+		})
+	}
 }
 
 // A guard revert names the asset; the caller drops it and the rest lands.

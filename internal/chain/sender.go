@@ -21,6 +21,9 @@ const (
 	sendAttempts = 3
 	// pendingWait bounds the startup wait for an earlier pending transaction.
 	pendingWait = 2 * time.Minute
+	// localTimeout bounds one endpoint's answer to a node-local query: a
+	// send makes three in turn, and a D21 pause must land within seconds.
+	localTimeout = 3 * time.Second
 )
 
 // Call is one transaction to the oracle.
@@ -179,10 +182,12 @@ func (x *Sender) local(ctx context.Context, f func(context.Context, *rpc.Client)
 	var errs []error
 	for _, ep := range x.c.reads {
 		ectx, done := x.c.endpointCtx(ctx)
-		err := ep.check(ectx, x.c.chainID, x.c.profile)
+		lctx, cancel := context.WithTimeout(ectx, localTimeout)
+		err := ep.check(lctx, x.c.chainID, x.c.profile)
 		if err == nil {
-			err = f(ectx, ep.rpc)
+			err = f(lctx, ep.rpc)
 		}
+		cancel()
 		done()
 		if err == nil || revertOf(err) != nil {
 			return err
