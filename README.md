@@ -113,7 +113,7 @@ It ignores the halt latch, the balance floor and second sources, waits while the
 every chunk of a push, the first included; a name it paused, or whose pause is still queued, is dropped from that push
 (`operator_hold`). Only the reads of a running cycle are not interrupted. Queued pauses are part of the state
 (`d21.pending`), so a restart sends them. A landed pause pages `emergency_pause_sent` and holds the name until an operator
-releases it. A legitimate price fix therefore goes:
+releases it; an asset someone else paused first is held the same way and pages `operator_hold_set`. A legitimate price fix therefore goes:
 
 1. pause the asset (`pauseAssets`, admin or keeper);
 2. `adminSetPrice` while it is paused (a forced price on a paused asset is a re-seed, not a trigger);

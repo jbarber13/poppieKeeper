@@ -21,7 +21,7 @@ const (
 	pauseWindow = time.Hour
 	// pauseAttempts bounds sends of one pause that fails.
 	pauseAttempts = 3
-	// HoldD21 is the hold code of an asset the keeper paused.
+	// HoldD21 is the hold code of an asset paused after a forced price.
 	HoldD21 = "d21_freeze"
 )
 
@@ -83,6 +83,31 @@ func (k *Keeper) pauseHold(d decide.Decision) string {
 	return ""
 }
 
+// holdForced holds a profile asset paused after a forced price until an
+// operator releases it.
+func (k *Keeper) holdForced(req state.PendingPause, now time.Time) {
+	if a, ok := k.byAddr[req.Asset]; ok {
+		k.st.Name(a.Label).Hold = &state.Hold{Code: HoldD21, Since: now,
+			Reason: fmt.Sprintf("D21 emergency pause after AdminPriceForced (tx %s); review, then `poppie state release`", req.Trigger.Hex())}
+	}
+}
+
+// alreadyPaused settles a queued pause whose asset is paused without us: a
+// push decided before that pause would undo it, so the name is held here and
+// not by the next cycle. A name held for a pause was paged then.
+func (k *Keeper) alreadyPaused(req state.PendingPause, now time.Time) {
+	a, ok := k.byAddr[req.Asset]
+	if !ok {
+		return
+	}
+	if h := k.st.Name(a.Label).Hold; h != nil && !h.Released && h.Code != "manual" {
+		return
+	}
+	k.holdForced(req, now)
+	k.route(alert.Alert{Code: decide.CodeOperatorHoldSet, Asset: a.Label, Address: req.Asset, Block: req.Block, Tx: req.Trigger, Subject: subject(req),
+		Detail: "AdminPriceForced on an unpaused asset, found paused before the keeper's own pause; review, re-seed, then `poppie state release`"}, now)
+}
+
 // processPauses sends queued pauses in order. It stops (leaving the rest
 // queued) while the sequencer is down or a read fails.
 func (k *Keeper) processPauses(ctx context.Context) {
@@ -116,6 +141,7 @@ func (k *Keeper) processPauses(ctx context.Context) {
 		now := k.now()
 		if cfg[req.Asset].Paused {
 			log.Info("asset already paused: nothing to send")
+			k.alreadyPaused(*req, now)
 			pop()
 			continue
 		}
@@ -140,6 +166,7 @@ func (k *Keeper) processPauses(ctx context.Context) {
 		now = k.now()
 		if rev := (*chain.RevertError)(nil); errors.As(err, &rev) && rev.Name == "AssetAlreadyPaused" {
 			log.Info("asset already paused at send: nothing sent")
+			k.alreadyPaused(*req, now)
 			pop()
 			continue
 		}
@@ -158,10 +185,7 @@ func (k *Keeper) processPauses(ctx context.Context) {
 		}
 		k.st.D21.Pauses = append(k.st.D21.Pauses, now)
 		k.st.D21.Frozen[label] = state.Frozen{Asset: req.Asset, At: now, Tx: r.Hash, Trigger: req.Trigger}
-		if _, ok := k.byAddr[req.Asset]; ok {
-			k.st.Name(label).Hold = &state.Hold{Code: HoldD21, Since: now,
-				Reason: fmt.Sprintf("D21 emergency pause after AdminPriceForced (tx %s); review, then `poppie state release`", req.Trigger.Hex())}
-		}
+		k.holdForced(*req, now)
 		k.route(alert.Alert{Code: CodePauseSent, Asset: label, Address: req.Asset, Block: r.Block, Tx: r.Hash, Subject: subject(*req),
 			Detail: fmt.Sprintf("paused after AdminPriceForced in tx %s (block %d)", req.Trigger.Hex(), req.Block)}, now)
 		pop()

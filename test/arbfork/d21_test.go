@@ -83,7 +83,67 @@ func TestD21AlreadyPaused(t *testing.T) {
 	require.Equal(t, nonce, h.nonce(), "the keeper sent nothing")
 	require.Empty(t, h.oracleEvents(from, "AssetPaused"))
 	require.Empty(t, h.logs.pages())
-	require.Empty(t, h.k.State().D21.Frozen)
+	st := h.k.State()
+	require.Empty(t, st.D21.Frozen)
+	require.Empty(t, st.D21.Pending)
+	require.Nil(t, st.Name("rAAPL").Hold)
+}
+
+// TestD21PausedByOthers: a forced price on an unpaused asset that someone
+// else paused before the keeper's own pause went out is held and paged once,
+// also when the admin re-seeded it after the running cycle's pinned block:
+// the push must not unpause it.
+func TestD21PausedByOthers(t *testing.T) {
+	assets := pickReality("rAAPL", "rSPY")
+	h := newHarness(t, assets)
+	h.refreshFeeds(fakes.StatusRegular)
+	require.Len(t, h.run().Pushed, 2)
+	requireHeld := func(a profile.Asset) {
+		t.Helper()
+		paused, _ := h.assetConfig(a.Address)
+		require.True(t, paused)
+		hold := h.k.State().Name(a.Label).Hold
+		require.NotNil(t, hold)
+		require.Equal(t, keeper.HoldD21, hold.Code)
+		require.False(t, hold.Released)
+	}
+
+	// Found paused at the head, during a cycle.
+	h.refreshFeeds(fakes.StatusRegular)
+	h.mine()
+	h.sync()
+	a := assets[0]
+	seed := scale(h.lastPrice(a), 101, 100) // within the breaker: a push would land
+	h.adminSetPrice(a.Address, seed)
+	h.adminPause(a.Address)
+	h.adminSetPrice(a.Address, seed)
+	time.Sleep(3 * time.Second) // the follower (2 s poll) queues the batch
+	h.logs.Reset()
+	res := h.k.Cycle(h.ctx)
+	require.Equal(t, []string{"rSPY"}, res.Pushed)
+	require.Equal(t, decide.CodeOperatorHold, skipCode(res, a.Label))
+	requireHeld(a)
+	require.Equal(t, []string{decide.CodeOperatorHoldSet}, h.logs.pages())
+
+	h.refreshFeeds(fakes.StatusRegular)
+	require.Equal(t, decide.CodeOperatorHold, skipCode(h.run(), a.Label))
+	requireHeld(a)
+	require.Empty(t, h.logs.pages(), "not paged again")
+
+	// Paused between the head read and the send.
+	b := assets[1]
+	h.proxy.onEstimate(func([]byte) error {
+		h.proxy.onEstimate(nil)
+		h.adminPause(b.Address)
+		return nil
+	})
+	nonce := h.nonce()
+	h.adminSetPrice(b.Address, scale(h.lastPrice(b), 101, 100))
+	h.logs.Reset()
+	h.sync()
+	require.Equal(t, nonce, h.nonce(), "the keeper sent nothing")
+	requireHeld(b)
+	require.Equal(t, []string{decide.CodeOperatorHoldSet}, h.logs.pages())
 }
 
 // TestD21RateLimit: six forced prices in an hour pause five assets; the
