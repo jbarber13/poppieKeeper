@@ -348,8 +348,9 @@ func TestAnvilPushAndPauseLand(t *testing.T) {
 // One of three endpoints accepts every request and never answers: a
 // transaction is not held up until that endpoint's 20 s timeout. Hung first,
 // it costs localTimeout for each of nonce, estimate and header (60 s at the
-// read timeout). The bound leaves room for one receipt poll on which the two
-// healthy endpoints split: that quorum read waits 20 s for the hung one.
+// read timeout). A receipt poll on which the two healthy endpoints split
+// (one has not seen the receipt yet) waits localTimeout for the hung one,
+// not the read timeout.
 func TestAnvilHungEndpointDoesNotDelaySend(t *testing.T) {
 	n := startNode(t)
 	n.adminSetPrice(assetA, e18(100))
@@ -367,14 +368,36 @@ func TestAnvilHungEndpointDoesNotDelaySend(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": hexutil.Uint64(n.p.ChainID)})
 	}))
 	t.Cleanup(hung.Close)
+	var late atomic.Int64 // receipt answers left that say "not found"
+	behind := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var req struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+		}
+		_ = json.Unmarshal(body, &req)
+		if req.Method == "eth_getTransactionReceipt" && late.Add(-1) >= 0 {
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": nil})
+			return
+		}
+		resp, err := http.Post(n.url, "application/json", bytes.NewReader(body))
+		if err != nil {
+			return
+		}
+		defer resp.Body.Close()
+		_, _ = io.Copy(w, resp.Body)
+	}))
+	t.Cleanup(behind.Close)
 	for _, tc := range []struct {
 		name  string
 		reads []string
 		asset common.Address
+		late  int64
 		limit time.Duration
 	}{
-		{"last", []string{n.url, n.url + "/", hung.URL}, assetA, 10 * time.Second},
-		{"first", []string{hung.URL, n.url, n.url + "/"}, assetB, 50 * time.Second},
+		{"last", []string{n.url, n.url + "/", hung.URL}, assetA, 0, 10 * time.Second},
+		{"first", []string{hung.URL, n.url, n.url + "/"}, assetB, 0, 50 * time.Second},
+		{"split receipt", []string{n.url, behind.URL, hung.URL}, assetA, 1, 12 * time.Second},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, err := Dial(n.ctx, Endpoints{Reads: tc.reads}, n.p)
@@ -382,11 +405,13 @@ func TestAnvilHungEndpointDoesNotDelaySend(t *testing.T) {
 			t.Cleanup(c.Close)
 			s, err := newSender(n.ctx, c, n.keeper, n.p, time.Second, 100*time.Millisecond)
 			require.NoError(t, err)
+			late.Store(tc.late)
 			start := time.Now()
 			r, err := s.Submit(n.ctx, n.push([]common.Address{tc.asset}, e18(101)))
 			require.NoError(t, err)
 			require.Equal(t, []common.Address{tc.asset}, r.Priced)
 			require.Less(t, time.Since(start), tc.limit)
+			require.LessOrEqual(t, late.Load(), int64(0), "the split was not exercised")
 		})
 	}
 }

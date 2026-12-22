@@ -342,10 +342,13 @@ func (x *Sender) wait(ctx context.Context, sent []*types.Transaction) (*Receipt,
 }
 
 // receipt returns the receipt of whichever sent transaction landed. Lookup
-// errors read as "not yet".
+// errors read as "not yet"; a lookup gets localTimeout, so a poll the
+// endpoints split on does not wait out a hung one.
 func (x *Sender) receipt(ctx context.Context, sent []*types.Transaction) (*Receipt, error) {
 	for _, tx := range sent {
-		r, err := x.c.Receipt(ctx, tx.Hash())
+		rctx, cancel := context.WithTimeout(ctx, localTimeout)
+		r, err := x.c.Receipt(rctx, tx.Hash())
+		cancel()
 		if err != nil || r == nil {
 			continue
 		}
