@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -70,8 +71,16 @@ type Health struct {
 	Failed map[string]int
 }
 
-// TakeHealth returns and resets the quorum's dissent and failures.
+// TakeHealth returns and resets the quorum's dissent and failures, once
+// the late answers of the reads made so far are in (each bounded by the
+// read timeout).
 func (c *Client) TakeHealth() Health {
+	c.mu.Lock()
+	late := slices.Clone(c.late)
+	c.mu.Unlock()
+	for _, d := range late {
+		<-d
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	h := c.health
@@ -163,14 +172,21 @@ func vote[T any](ctx context.Context, c *Client, method string, key func(T) stri
 	}
 	errs := record(ctx, c, method, got, win, count[win])
 	if rest := len(c.reads) - len(got); rest > 0 {
-		n := count[win]
-		c.bg.Go(func() {
+		n, done := count[win], make(chan struct{})
+		c.mu.Lock()
+		c.late = append(c.late, done)
+		c.mu.Unlock()
+		go func() {
 			late := make([]answer[T], rest)
 			for i := range late {
 				late[i] = <-ch
 			}
 			record(ctx, c, method, late, win, n)
-		})
+			c.mu.Lock()
+			c.late = slices.DeleteFunc(c.late, func(d chan struct{}) bool { return d == done })
+			c.mu.Unlock()
+			close(done)
+		}()
 	}
 	if win == "" {
 		var zero T

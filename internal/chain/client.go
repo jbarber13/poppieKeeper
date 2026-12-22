@@ -66,10 +66,10 @@ type Client struct {
 	// decided stop then at the latest.
 	base context.Context
 	stop context.CancelFunc
-	bg   sync.WaitGroup // late answers being recorded
 
 	mu     sync.Mutex
 	health Health
+	late   []chan struct{} // reads whose late answers are being recorded
 }
 
 // SetReadTimeout bounds each endpoint's answer to a read, so a hung
@@ -300,12 +300,15 @@ func (c *Client) SharedLogs() bool { return len(c.reads) == 1 && c.logs == c.rea
 
 // Safe returns the newest block the keeper treats as settled: the majority
 // head minus the profile's pin depth, a block every agreeing endpoint has.
-func (c *Client) Safe(ctx context.Context) (issuer.Block, error) {
+func (c *Client) Safe(ctx context.Context) (issuer.Block, error) { return c.SafeAt(ctx, c.depth) }
+
+// SafeAt is the majority head minus depth.
+func (c *Client) SafeAt(ctx context.Context, depth uint64) (issuer.Block, error) {
 	n, err := c.headNumber(ctx)
 	if err != nil {
 		return issuer.Block{}, err
 	}
-	return c.BlockAt(ctx, n-min(n, c.depth))
+	return c.BlockAt(ctx, n-min(n, depth))
 }
 
 // Pin returns the block every read of a cycle is made at (head minus the pin
