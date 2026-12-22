@@ -44,7 +44,9 @@ type Deps struct {
 	Listen  string // "": no HTTP server
 	// Heartbeat is a URL pinged each beat for an external dead-man service (M-88); "": off.
 	Heartbeat string
-	Now       func() time.Time
+	// Calendar says when a session is priced (M-22, M-23); nil: the weekday rule, no alert.
+	Calendar *Calendar
+	Now      func() time.Time
 }
 
 // Watcher is the security watcher.
@@ -77,7 +79,7 @@ func New(ctx context.Context, d Deps) (*Watcher, error) {
 	if err != nil {
 		return nil, fmt.Errorf("load monitor state: %w", err)
 	}
-	w := &Watcher{d: d, st: st, dec: NewDecoder(d.Exp), differ: &Differ{Exp: d.Exp, Call: d.Client}, started: d.Now(),
+	w := &Watcher{d: d, st: st, dec: NewDecoder(d.Exp), differ: &Differ{Exp: d.Exp, Call: d.Client, Cal: d.Calendar}, started: d.Now(),
 		txs: map[common.Hash]chain.Tx{}, hb: httpx.New("heartbeat", 10*time.Second, 1)}
 	w.differ.Incident = w.incident
 	w.dec.Actions = st.Actions
@@ -394,9 +396,13 @@ func (w *Watcher) Heartbeat(ctx context.Context) {
 	if last.IsZero() {
 		last = w.started
 	}
-	if cad := w.d.Exp.Profile.Cadence.Duration; Priced(now) && now.Sub(last) > 2*cad {
+	if cad := w.d.Exp.Profile.Cadence.Duration; w.d.Calendar.Priced(now) && now.Sub(last) > 2*cad {
 		fs = append(fs, Finding{ID: "M-23", Sev: Page, Contract: w.d.Exp.M.Oracle.Address, Label: "oracle", Event: "PricesRefreshed", Subject: "keeper",
 			Args: "last " + last.UTC().Format(time.RFC3339), Expected: "a push every " + cad.String() + " in a priced session", Runbook: "R7, R4"})
+	}
+	if why := w.d.Calendar.Unavailable(now); why != "" {
+		fs = append(fs, Finding{ID: "M-86", Sev: Alert, Event: "market calendar", Subject: "calendar", Args: why, Expected: "a calendar fetched within 48 h",
+			Reason: "market calendar unavailable: holiday false pages possible (the weekday rule applies)"})
 	}
 	if h := w.d.Client.TakeHealth(); len(h.Dissent) > 0 {
 		fs = append(fs, Finding{ID: "M-86", Sev: Alert, Event: "rpc dissent", Subject: "rpc", Args: fmt.Sprint(h.Dissent), Expected: "endpoints agree"})

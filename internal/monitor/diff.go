@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"math/big"
 	"time"
-	_ "time/tzdata" // America/New_York for the priced session
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/crypto"
@@ -60,24 +59,14 @@ func capOf(raw uint64) *big.Int {
 	return v.Div(v, big.NewInt(100))
 }
 
-// Priced reports the regular US session (weekdays 09:30-16:00 New York; no
-// holiday calendar), the session the keeper prices on C.
-func Priced(t time.Time) bool {
-	ny, err := time.LoadLocation("America/New_York")
-	if err != nil {
-		return true
-	}
-	t = t.In(ny)
-	m := t.Hour()*60 + t.Minute()
-	return t.Weekday() != time.Saturday && t.Weekday() != time.Sunday && m >= 9*60+30 && m < 16*60
-}
-
 // Differ is the expected-state diff (M-17, M-68, the invariants of
 // Monitor.md 2.4 rule 2, and the polled rows M-22, M-24, M-82, M-83, M-90,
 // M-105). Every read is one multicall at a pinned block. Never VaultLens.
 type Differ struct {
 	Exp  *Expect
 	Call issuer.Caller
+	// Cal says when a session is priced (M-22); nil: the weekday rule.
+	Cal *Calendar
 	// Incident reports a hub's freeze incident open, or closed within the
 	// scan lag: its P1 pause is expected (nil: none is).
 	Incident func(hub common.Address, now time.Time) bool
@@ -234,7 +223,7 @@ func (df *Differ) Diff(ctx context.Context, at issuer.Block, now time.Time, mult
 		if age == 0 {
 			age = globalAge
 		}
-		if Priced(now) && age > 0 && uint64(at.Time.Unix()) > s.last+age {
+		if df.Cal.Priced(now) && age > 0 && uint64(at.Time.Unix()) > s.last+age {
 			d.add("M-22", Page, None, o, s.label+" staleness", fmt.Sprintf("price younger than %d s in a priced session", age),
 				fmt.Sprintf("last price at %d", s.last), "")
 		}

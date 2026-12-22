@@ -356,6 +356,81 @@ func TestWatcherDeadEndpoint(t *testing.T) {
 	require.Equal(t, 2, about("endpoint down"))
 }
 
+// The calendar decides whether a silent keeper pages (M-23): not on a holiday,
+// not after an early close, yes on a trading day. With no fresh calendar the
+// weekday rule applies and M-86 alerts (never pages) once per reminder.
+func TestWatcherCalendar(t *testing.T) {
+	exp, _ := rowExpect(t)
+	ctx := context.Background()
+	n := &node{id: exp.Profile.ChainID, head: 100, fork: 1 << 62}
+	srv := httptest.NewServer(n)
+	defer srv.Close()
+	client, err := chain.Dial(ctx, chain.Endpoints{Reads: []string{srv.URL}}, exp.Profile)
+	require.NoError(t, err)
+	defer client.Close()
+	store := OpenStore(t.TempDir(), "arbitrum-c")
+	_, err = store.Init(state.Cursor{Number: 100, Hash: n.hash(100)}, "op", "test", time.Now())
+	require.NoError(t, err)
+
+	// beats runs a watcher started at start through a beat 90 minutes later (the keeper's
+	// cadence is 30 min: silent for three pushes) and returns what it sent.
+	beats := func(cal *Calendar, start time.Time) (*Watcher, *sink, *time.Time) {
+		out, now := &sink{}, start
+		log := slog.New(slog.DiscardHandler)
+		w, err := New(ctx, Deps{Exp: exp, Client: client, Store: store, Router: NewRouter(log, "c", out.send, func() time.Time { return now }),
+			Calendar: cal, Log: log, Now: func() time.Time { return now }})
+		require.NoError(t, err)
+		now = start.Add(90 * time.Minute)
+		w.Heartbeat(ctx)
+		return w, out, &now
+	}
+	count := func(out *sink, s string) (c int) {
+		for _, m := range out.msgs {
+			if strings.Contains(m, s) {
+				c++
+			}
+		}
+		return c
+	}
+	const m23, m86 = "**M-23** page", "**M-86** alert"
+
+	for name, c := range map[string]struct {
+		fetched, start time.Time
+		pages          bool
+	}{
+		"holiday":                 {ny(2026, 12, 24, 12, 0), ny(2026, 12, 25, 10, 0), false},
+		"after an early close":    {ny(2026, 12, 23, 12, 0), ny(2026, 12, 24, 13, 30), false},
+		"a trading day":           {ny(2026, 12, 27, 12, 0), ny(2026, 12, 28, 10, 0), true},
+		"early close day, before": {ny(2026, 12, 23, 12, 0), ny(2026, 12, 24, 10, 0), true},
+	} {
+		_, out, _ := beats(loaded(t, c.fetched), c.start)
+		require.Equal(t, c.pages, count(out, m23) == 1, name)
+		require.Zero(t, count(out, "M-86"), name+": a fresh calendar is quiet")
+	}
+
+	// No calendar fetched: the holiday pages by the weekday rule, M-86 alerts once per reminder.
+	w, out, now := beats(NewCalendarAt("http://unused", "k", "s"), ny(2026, 12, 25, 10, 0))
+	require.Equal(t, 1, count(out, m23), "the weekday rule pages on a holiday")
+	require.Equal(t, 1, count(out, m86))
+	require.Contains(t, strings.Join(out.msgs, "\n"), "market calendar unavailable: holiday false pages possible")
+	require.Zero(t, count(out, "**M-86** page"))
+	w.Heartbeat(ctx)
+	require.Equal(t, 1, count(out, m86), "quiet within the reminder")
+	*now = now.Add(Reminder)
+	w.Heartbeat(ctx)
+	require.Equal(t, 2, count(out, m86), "again after it")
+
+	// A calendar gone stale alerts the same way.
+	_, out, _ = beats(loaded(t, ny(2026, 12, 21, 12, 0)), ny(2026, 12, 25, 10, 0))
+	require.Equal(t, 1, count(out, m86))
+	require.Contains(t, strings.Join(out.msgs, "\n"), "last fetched 2026-12-21T17:00:00Z")
+
+	// Not wired (nil): the weekday rule and no alert.
+	_, out, _ = beats(nil, ny(2026, 12, 25, 10, 0))
+	require.Equal(t, 1, count(out, m23))
+	require.Zero(t, count(out, "M-86"))
+}
+
 type syncWriter struct {
 	mu sync.Mutex
 	w  *bytes.Buffer

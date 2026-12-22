@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"errors"
 	"math/big"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -117,13 +119,38 @@ func TestSequencerGate(t *testing.T) {
 	require.Contains(t, res.Pushed, "rAAPL")
 }
 
+// A Data Streams "closed" session (weekend, holiday, an early close's afternoon)
+// prices nothing and is no failure: every name is a planned market_closed skip
+// (so the cycle is not a priced session), no alert, no halt streak, and /healthz
+// stays up through many cadences without a push.
 func TestMarketClosedIsQuiet(t *testing.T) {
 	h := newHarness(t, pickReality("rAAPL", "rSPY"))
 	h.refreshFeeds(fakes.StatusClosed)
 	res := h.run()
 	require.Empty(t, res.Pushed)
+	require.Empty(t, res.Txs)
 	require.Equal(t, decide.CodeMarketClosed, skipCode(res, "rAAPL"))
 	require.Empty(t, h.logs.pages())
+
+	healthy := func() bool {
+		rec := httptest.NewRecorder()
+		h.k.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+		return rec.Code == http.StatusOK
+	}
+	for range 4 {
+		for _, s := range res.Skipped {
+			require.Equal(t, decide.CodeMarketClosed, s.Code)
+			require.Equal(t, decide.Info, decide.ClassOf(s.Code))
+		}
+		require.Len(t, res.Skipped, 2)
+		require.Empty(t, res.Errors, "no alert, so no failure code")
+		require.Zero(t, h.k.State().Halt.FailureStreak)
+		require.True(t, healthy())
+		h.warp(h.p.Cadence.Duration)
+		h.refreshFeeds(fakes.StatusClosed)
+		res = h.run()
+	}
+	require.Empty(t, res.Pushed)
 }
 
 // TestFrozenMidSkipped (POP-108): every rAAPL report is fresh, but its mid

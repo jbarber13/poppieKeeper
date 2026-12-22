@@ -2,6 +2,7 @@
 # Deploy from the repo root:
 #   fly deploy . -c deploy/monitor/fly.toml --dockerfile deploy/monitor/Dockerfile --build-arg VERSION=$(git describe --always --dirty)
 # Secrets: POPPIE_RPC_URLS, POPPIE_LOG_RPC_URL, POPPIE_DISCORD_WEBHOOK, POPPIE_FREEZE_GUARDIAN_KEY (no keeper key: the monitor refuses one).
+# Also ALPACA_KEY and ALPACA_SECRET (both or neither): the market calendar behind the priced-session checks (M-22, M-23); without them holidays and early closes false-page.
 # First start needs the cursor: fly ssh console -C "/monitor state init --from-head --ack-bootstrap" (the machine restarts into it).
 app = "poppie-arb-monitor"
 primary_region = "iad"

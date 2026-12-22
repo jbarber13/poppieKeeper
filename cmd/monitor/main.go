@@ -39,6 +39,8 @@ const usage = `usage:
 Environment: POPPIE_PROFILE, POPPIE_RPC_URLS (or POPPIE_RPC_URL), POPPIE_LOG_RPC_URL, POPPIE_STATE_DIR (/data; monitor.json),
 POPPIE_DISCORD_WEBHOOK, POPPIE_LISTEN (:8080), POPPIE_LOG_LEVEL (INFO), MONITOR_HEARTBEAT_URL (dead-man ping; off when unset).
 A keeper key (KEEPER_PRIVATE_KEY, POPPIE_KMS_KEY_NAME) refuses start-up: the monitor holds none.
+ALPACA_KEY and ALPACA_SECRET (both or neither) fetch the market calendar for the priced session (M-22, M-23); without them
+the weekday 09:30-16:00 ET rule applies and holidays false-page.
 Freeze service (D21): POPPIE_FREEZE_GUARDIAN_KEY (P1 GUARDIAN_ROLE) and, with a governor in the monitor
 configuration, POPPIE_FREEZE_CAPS_KEY (CAPS_EMERGENCY_ROLE); hex. Without them the monitor only watches.
 `
@@ -82,6 +84,9 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	if cfg.PrivateKey != "" || cfg.KMSKeyName != "" {
 		return errors.New("a keeper key is set: the monitor must not hold one (Monitor.md 2.1)")
 	}
+	if (cfg.AlpacaKey == "") != (cfg.AlpacaSecret == "") {
+		return errors.New("set both ALPACA_KEY and ALPACA_SECRET, or neither")
+	}
 	p, err := profile.Load(cfg.Profile)
 	if err != nil {
 		return err
@@ -121,7 +126,14 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		send = d.Send
 	}
 	router := monitor.NewRouter(log, p.Name, send, time.Now)
-	deps := monitor.Deps{Exp: exp, Client: client, Store: store, Router: router, Log: log, Listen: cfg.Listen, Heartbeat: heartbeat, Now: time.Now}
+	cal := monitor.NewCalendar(cfg.AlpacaKey, cfg.AlpacaSecret)
+	if cfg.AlpacaKey != "" {
+		log.Info("market calendar from Alpaca", "event", "calendar")
+		go cal.Run(ctx, log)
+	} else {
+		log.Warn("no market calendar: ALPACA_KEY and ALPACA_SECRET are unset, so the weekday rule applies (holiday false pages possible)", "event", "calendar")
+	}
+	deps := monitor.Deps{Exp: exp, Client: client, Store: store, Router: router, Log: log, Listen: cfg.Listen, Heartbeat: heartbeat, Calendar: cal, Now: time.Now}
 	var frz *freeze.Service
 	if guardianKey != "" || capsKey != "" {
 		if frz, err = newFreeze(ctx, guardianKey, capsKey, p, exp, client, router, log); err != nil {

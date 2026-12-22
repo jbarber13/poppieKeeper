@@ -207,15 +207,16 @@ var tradingNow = time.Date(2026, 12, 16, 19, 0, 0, 0, time.UTC)
 
 func runDiff(t *testing.T, over map[string][]byte, now time.Time) []Finding {
 	t.Helper()
-	return runDiffWith(t, over, now, nil)
+	return runDiffWith(t, over, now, nil, nil)
 }
 
-// runDiffWith runs the diff with the incident view of a watcher holding frz.
-func runDiffWith(t *testing.T, over map[string][]byte, now time.Time, frz Freezer) []Finding {
+// runDiffWith runs the diff with the incident view of a watcher holding frz,
+// and the market calendar cal.
+func runDiffWith(t *testing.T, over map[string][]byte, now time.Time, frz Freezer, cal *Calendar) []Finding {
 	t.Helper()
 	e := fixtureExpect(t, nil)
 	w := &world{e: e, now: now, over: over}
-	df := &Differ{Exp: e, Call: routes{w}}
+	df := &Differ{Exp: e, Call: routes{w}, Cal: cal}
 	if frz != nil {
 		df.Incident = (&Watcher{d: Deps{Exp: e, Freezer: frz}}).incident
 	}
@@ -243,7 +244,7 @@ func TestDiffPausedHubIncident(t *testing.T) {
 		"closed before":        {&fakeFreezer{st: FreezeState{Closed: map[common.Address]time.Time{hub: tradingNow.Add(-time.Hour)}}}, true},
 		"another hub's":        {&fakeFreezer{st: FreezeState{Incidents: map[common.Address]Incident{other: {Opened: tradingNow}}}}, true},
 	} {
-		fs := runDiffWith(t, paused, tradingNow, c.frz)
+		fs := runDiffWith(t, paused, tradingNow, c.frz, nil)
 		if !c.page {
 			require.Empty(t, fs, name)
 			continue
@@ -316,6 +317,40 @@ func TestDiffDifferences(t *testing.T) {
 	sat := time.Date(2026, 12, 19, 19, 0, 0, 0, time.UTC)
 	stale := map[string][]byte{"getAssetConfig(address)@" + o + "@" + asset.Hex(): ws(1, 0, b.BreakerBps, b.CumCapBps, old, old, one18, one18, 0)}
 	require.Empty(t, runDiff(t, stale, sat))
+}
+
+// M-22 pages a stale price only in a session the calendar prices: not on a
+// holiday, not after an early close, and by the weekday rule without a calendar.
+func TestDiffStaleUsesCalendar(t *testing.T) {
+	e := fixtureExpect(t, nil)
+	asset := common.HexToAddress("0xaba5e0c80e9f58e391214689fb342049c0d31892")
+	b := e.M.Bands["C"]
+	for name, c := range map[string]struct {
+		at   time.Time
+		cal  bool
+		page bool
+	}{
+		"trading day":                  {ny(2026, 12, 22, 10, 0), true, true},
+		"holiday":                      {ny(2026, 12, 25, 10, 0), true, false},
+		"holiday, no calendar":         {ny(2026, 12, 25, 10, 0), false, true},
+		"after the early close":        {ny(2026, 12, 24, 14, 0), true, false},
+		"early close day, no calendar": {ny(2026, 12, 24, 14, 0), false, true},
+		"before the early close":       {ny(2026, 12, 24, 12, 0), true, true},
+	} {
+		old := uint64(c.at.Unix() - 200000)
+		stale := map[string][]byte{"getAssetConfig(address)@" + e.M.Oracle.Address.Hex() + "@" + asset.Hex(): ws(1, 0, b.BreakerBps, b.CumCapBps, old, old, one18, one18, 0)}
+		var cal *Calendar
+		if c.cal {
+			cal = freshAt(t, fixture(t), c.at)
+		}
+		fs := runDiffWith(t, stale, c.at, nil, cal)
+		if !c.page {
+			require.Empty(t, fs, name)
+			continue
+		}
+		require.Len(t, fs, 1, name)
+		require.Equal(t, "M-22", fs[0].ID, name)
+	}
 }
 
 // A freeze key's M-82 floor is its own (a pause costs ~0.00002 ETH), not the keeper's.
