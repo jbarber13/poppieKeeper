@@ -495,7 +495,9 @@ func TestRunFailures(t *testing.T) {
 		{"signer is not the profile keeper", func(f *fixture) {
 			f.in.Snapshot.Signer, f.in.Snapshot.Keeper = common.HexToAddress("0x1"), common.HexToAddress("0x1")
 		}, CodeKeeperMismatch},
-		{"balance below floor", func(f *fixture) { f.in.Snapshot.Balance = new(big.Int).Sub(f.p.Keeper.BalanceFloorWei.Int, big.NewInt(1)) }, CodeInsufficientFund},
+		{"balance below floor", func(f *fixture) {
+			f.in.Snapshot.Balance = new(big.Int).Sub(f.p.Keeper.BalanceFloorWei.Int, big.NewInt(1))
+		}, CodeInsufficientFund},
 		{"no balance read", func(f *fixture) { f.in.Snapshot.Balance = nil }, CodeInsufficientFund},
 		{"an asset missing from the oracle read", func(f *fixture) { delete(f.in.Snapshot.Oracle, f.asset("rAAPL").Address) }, CodeRPC},
 		{"no second source with the gate on", func(f *fixture) { f.in.Snapshot.Sources, f.in.Snapshot.Quotes = nil, nil }, CodeNoSecondSources},
