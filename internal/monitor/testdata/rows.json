@@ -62,8 +62,11 @@
   {"at": "$p1", "sig": "Undenied(address indexed)", "args": ["$other"], "want": "M-65", "sev": "page"},
   {"at": "$p1", "sig": "RoleGranted(bytes32 indexed,address indexed,address indexed)", "args": ["0x55435dd261a4b9b3364963f7738a7a662ad9c84396d64be3365284bb7f0a5041", "$other", "$devWallet"], "want": "M-66", "sev": "page"},
   {"at": "$p1", "sig": "RoleRevoked(bytes32 indexed,address indexed,address indexed)", "args": ["0x55435dd261a4b9b3364963f7738a7a662ad9c84396d64be3365284bb7f0a5041", "$freeze", "$devWallet"], "want": "M-66", "sev": "auto-freeze", "trigger": "F2"},
-  {"at": "$p1", "sig": "BorrowsCounted(address indexed,uint256,uint256)", "args": ["$hub", "8000000", "10000000"], "want": "M-67", "sev": "alert"},
-  {"at": "$p1", "sig": "BorrowsCounted(address indexed,uint256,uint256)", "args": ["$hub", "7999999", "10000000"], "want": "M-67", "sev": "log"},
+  {"at": "$p1", "sig": "BorrowsCounted(address indexed,uint256,uint256)", "args": ["$hub", "100000", "100000"], "want": "M-67", "sev": "log"},
+  {"at": "$p1", "sig": "BorrowsCounted(address indexed,uint256,uint256)", "args": ["$hub", "1000000", "7999999"], "want": "M-67", "sev": "log"},
+  {"at": "$p1", "sig": "BorrowsCounted(address indexed,uint256,uint256)", "args": ["$hub", "1", "8000000"], "want": "M-67", "sev": "alert", "reason": "used 8000000 of 10000000"},
+  {"at": "$p1", "sig": "BorrowsCounted(address indexed,uint256,uint256)", "args": ["$hub", "2000000", "10000000"], "want": "M-67", "sev": "alert", "reason": "used 10000000 of 10000000"},
+  {"at": "$p1", "sig": "BorrowsCounted(address indexed,uint256,uint256)", "args": ["$other", "100000", "100000"], "want": "M-67", "sev": "log"},
 
   {"at": "$safe", "sig": "AddedOwner(address)", "args": ["$other"], "want": "M-75", "sev": "page"},
   {"at": "$safe", "sig": "RemovedOwner(address)", "args": ["$other"], "want": "M-75", "sev": "page"},

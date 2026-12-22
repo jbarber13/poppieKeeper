@@ -371,6 +371,11 @@ func TestNegatives(t *testing.T) {
 	f, _ = d.Decode(ctx, l, nil)
 	require.Equal(t, want{"M-1", AutoFreeze, F1Fallback}, want{f.ID, f.Sev, f.Trigger})
 
+	// M-67 with the hub's limit off (0) never alerts.
+	off := fixtureExpect(t, func(m *Manifest, _ *Config, _ *profile.Profile) { m.Hubs[0].P1.LimitUSDC6 = 0 })
+	f, _ = NewDecoder(off).Decode(ctx, encode(t, addrs["$p1"], "BorrowsCounted(address indexed,uint256,uint256)", []any{"$hub", "1", "20000000"}, addrs), nil)
+	require.Equal(t, want{"M-67", Log, None}, want{f.ID, f.Sev, f.Trigger})
+
 	// M-95: a re-emitted ActionUpdated with a changed date pages; the same
 	// one again does not.
 	act := func(date string) types.Log {

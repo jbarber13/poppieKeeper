@@ -136,7 +136,7 @@ var Catalogue = []Row{
 	{ID: "M-65", Role: RoleP1, Event: "Undenied(address indexed account)", Sev: Page, Runbook: "R6"},
 	{ID: "M-66", Role: RoleP1, Event: roleGranted, Sev: Page, Runbook: "R6, R21", Expected: noIntent},
 	{ID: "M-66", Role: RoleP1, Event: roleRevoked, Sev: Page, Runbook: "R6, R21", Eval: revoked},
-	{ID: "M-67", Role: RoleP1, Event: "BorrowsCounted(address indexed hub,uint256 used,uint256 limit)", Sev: Alert, Runbook: "R15", Eval: m67},
+	{ID: "M-67", Role: RoleP1, Event: "BorrowsCounted(address indexed hub,uint256 net,uint256 used)", Sev: Alert, Runbook: "R15", Eval: m67},
 
 	{ID: "M-75", Role: RoleSafe, Event: "AddedOwner(address owner)", Sev: Page, Runbook: "R5, R6", Expected: noIntent},
 	{ID: "M-75", Role: RoleSafe, Event: "RemovedOwner(address owner)", Sev: Page, Runbook: "R5, R6", Expected: noIntent},
@@ -605,10 +605,12 @@ func m62(e *Event) (Verdict, bool) {
 	return v, true
 }
 
+// m67 compares the window's running total (used; net is the batch's own
+// borrow) with the manifest's limit. An unknown hub or limit 0 is logged only.
 func m67(e *Event) (Verdict, bool) {
-	used, limit := e.arg("used").(*big.Int), e.arg("limit").(*big.Int)
+	used, limit := e.arg("used").(*big.Int), new(big.Int).SetUint64(e.Exp.hubOf[e.addr("hub")].P1.LimitUSDC6)
 	v := Verdict{Sev: Log, Expected: "hourly use below 80% of the limit"}
-	if new(big.Int).Mul(used, big.NewInt(100)).Cmp(new(big.Int).Mul(limit, big.NewInt(80))) >= 0 {
+	if limit.Sign() > 0 && new(big.Int).Mul(used, big.NewInt(100)).Cmp(new(big.Int).Mul(limit, big.NewInt(80))) >= 0 {
 		v.Sev, v.Reason = Alert, fmt.Sprintf("used %s of %s", used, limit)
 	}
 	return v, true
