@@ -371,10 +371,22 @@ func TestNegatives(t *testing.T) {
 	f, _ = d.Decode(ctx, l, nil)
 	require.Equal(t, want{"M-1", AutoFreeze, F1Fallback}, want{f.ID, f.Sev, f.Trigger})
 
-	// M-67 with the hub's limit off (0) never alerts.
-	off := fixtureExpect(t, func(m *Manifest, _ *Config, _ *profile.Profile) { m.Hubs[0].P1.LimitUSDC6 = 0 })
-	f, _ = NewDecoder(off).Decode(ctx, encode(t, addrs["$p1"], "BorrowsCounted(address indexed,uint256,uint256)", []any{"$hub", "1", "20000000"}, addrs), nil)
-	require.Equal(t, want{"M-67", Log, None}, want{f.ID, f.Sev, f.Trigger})
+	// M-67 with a manifest limit of 0: the contract would revert any net
+	// borrow, so a counted one means the chain's limit is another.
+	zero := NewDecoder(fixtureExpect(t, func(m *Manifest, _ *Config, _ *profile.Profile) { m.Hubs[0].P1.LimitUSDC6 = 0 }))
+	for _, c := range []struct {
+		hub, used string
+		sev       Severity
+		reason    string
+	}{
+		{"$hub", "1", Alert, "used 1 above a zero manifest limit"},
+		{"$hub", "0", Log, ""},
+		{"$other", "1", Log, ""}, // not in the manifest
+	} {
+		f, _ = zero.Decode(ctx, encode(t, addrs["$p1"], "BorrowsCounted(address indexed,uint256,uint256)", []any{c.hub, "0", c.used}, addrs), nil)
+		require.Equal(t, want{"M-67", c.sev, None}, want{f.ID, f.Sev, f.Trigger}, c)
+		require.Equal(t, c.reason, f.Reason, c)
+	}
 
 	// M-95: a re-emitted ActionUpdated with a changed date pages; the same
 	// one again does not.
