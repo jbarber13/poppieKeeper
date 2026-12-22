@@ -283,6 +283,48 @@ func TestDrillRPCBlackhole(t *testing.T) {
 	r.px[2].set(up)
 }
 
+// TestDrillStaleInflightPause (finding-inflight-dedup.md): the pause for a
+// first trigger lands but its receipt is held; the dev wallet unpauses
+// (R15) and a second trigger arrives. When the receipt comes, the second
+// trigger still gets its own pause and the hub ends paused.
+func TestDrillStaleInflightPause(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	h, anvilURL := cFork(t, ctx)
+	p, exp := expC(t, 0)
+	m := exp.M
+	dev, o, hub, p1 := m.Roles.OracleAdmin, m.Oracle.Address, m.Hubs[0].Address, m.P1.Address
+	guardian := newKey(t)
+	guardians(h, exp, guardian)
+	px := newProxy(t, anvilURL)
+	client := dialC(t, ctx, p, px.URL)
+	ob := newObs(p)
+	svc := newFreeze(t, ctx, client, p, exp, guardian, nil, 200*time.Millisecond, 500*time.Millisecond, ob.router.Events, ob.log)
+	go svc.Run(ctx)
+	w := newWatcher(t, ctx, exp, client, svc, ob)
+	w.Start(ctx)
+	require.NoError(t, w.Sync(ctx))
+	defer w.Close()
+
+	hold := make(chan struct{})
+	px.mu.Lock()
+	px.receipts = hold
+	px.mu.Unlock()
+	h.sendAs(dev, o, cd("setKeeper(address)", aw(common.HexToAddress("0xdead"))))
+	require.NoError(t, w.Sync(ctx))
+	eventually(t, "first pause on-chain", func() bool { return pausedUntil(h, p1, hub) != 0 })
+	h.sendAs(dev, p1, cd("unpause(address)", aw(hub)))
+	require.NoError(t, w.Sync(ctx))
+	tx := h.sendAs(dev, o, cd("setMaxPriceAge(uint256)", uw(604800))).TxHash
+	require.NoError(t, w.Sync(ctx))
+	close(hold)
+	outcome := timingLine(t, ob.logs, tx, "pause")["outcome"].(string)
+	require.True(t, strings.HasPrefix(outcome, "paused until"), outcome)
+	time.Sleep(2 * time.Second) // renewal checks run
+	require.NotZero(t, pausedUntil(h, p1, hub), "the hub ends paused")
+	require.Contains(t, svc.State().Incidents, hub)
+}
+
 // TestDrillTwoInstances (Monitor.md 2.1, 5.11 item 5): two watchers with
 // freeze services, separate stores, endpoints and guardian keys, on one
 // fork. Both up: a trigger pauses the hub, the final paused-until is what

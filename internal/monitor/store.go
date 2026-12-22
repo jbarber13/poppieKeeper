@@ -57,6 +57,9 @@ type FreezeState struct {
 
 // Incident is one hub under a D21 P1 pause.
 type Incident struct {
+	// ID tells a hub's successive incidents apart: a pause sent for an
+	// earlier one neither absorbs nor closes it.
+	ID      uint64    `json:"id,omitempty"`
 	Trigger Trigger   `json:"trigger"` // the trigger that opened it
 	Opened  time.Time `json:"opened"`
 	// PausedUntil is the P1 pause end last read or set; zero before the first pause.

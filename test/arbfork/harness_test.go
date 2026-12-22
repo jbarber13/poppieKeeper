@@ -595,6 +595,7 @@ type proxy struct {
 	estimate func(data []byte) error
 	lie      byte // non-zero: answer every eth_call with its last byte xor lie
 	outage   outage
+	receipts chan struct{} // non-nil: receipt requests wait until it is closed
 }
 
 // outage makes a proxy fail every request: drop closes the connection (a
@@ -646,7 +647,18 @@ func newProxy(t *testing.T, target string) *proxy {
 				Input hexutil.Bytes `json:"input"`
 			} `json:"params"`
 		}
-		if json.Unmarshal(body, &req) == nil && req.Method == "eth_estimateGas" && len(req.Params) > 0 {
+		_ = json.Unmarshal(body, &req)
+		p.mu.Lock()
+		hold := p.receipts
+		p.mu.Unlock()
+		if hold != nil && req.Method == "eth_getTransactionReceipt" {
+			select {
+			case <-hold:
+			case <-r.Context().Done():
+				return
+			}
+		}
+		if req.Method == "eth_estimateGas" && len(req.Params) > 0 {
 			p.mu.Lock()
 			hook := p.estimate
 			p.mu.Unlock()

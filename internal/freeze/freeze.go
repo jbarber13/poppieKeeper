@@ -104,6 +104,7 @@ func ConfigOf(exp *monitor.Expect, expectedKeeper common.Address) Config {
 type job struct {
 	action   string // "pause" or "caps"
 	hub      common.Address
+	incident uint64 // the hub's incident ID when queued
 	t        monitor.Trigger
 	detected time.Time
 	attempts int
@@ -137,6 +138,7 @@ type Service struct {
 	alarms    map[string]time.Time // M-87 by action and hub: last paged
 	blocked   map[string]time.Time // checks waiting on the head: since
 	lastRenew time.Time
+	lastID    uint64 // last incident ID
 }
 
 // New reads P1's maxPauseDuration and refuses an inconsistent or unsafe key
@@ -271,6 +273,7 @@ func (s *Service) Resume(st monitor.FreezeState) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for hub, inc := range st.Incidents {
+		s.lastID = max(s.lastID, inc.ID)
 		s.st.Incidents[hub] = inc
 		if inc.Trigger.Kind == monitor.F2 {
 			s.enqueue("caps", hub, inc.Trigger, true)
@@ -347,7 +350,8 @@ func poke(c chan struct{}) {
 func (s *Service) open(hub common.Address, t monitor.Trigger) {
 	inc, ok := s.st.Incidents[hub]
 	if !ok {
-		inc = monitor.Incident{Trigger: t, Opened: s.now().UTC()}
+		s.lastID++
+		inc = monitor.Incident{ID: s.lastID, Trigger: t, Opened: s.now().UTC()}
 	}
 	if t.Tx != (common.Hash{}) && !slices.Contains(inc.Triggers, t.Tx) {
 		inc.Triggers = append(inc.Triggers, t.Tx)
@@ -356,9 +360,9 @@ func (s *Service) open(hub common.Address, t monitor.Trigger) {
 }
 
 // enqueue queues an action; one queued for the hub absorbs it (logged), as
-// does a pause in flight. Called with mu held.
+// does a pause in flight for the hub's current incident. Called with mu held.
 func (s *Service) enqueue(action string, hub common.Address, t monitor.Trigger, resumed bool) {
-	j := &job{action: action, hub: hub, t: t, detected: s.detected[key(t)], resumed: resumed}
+	j := &job{action: action, hub: hub, incident: s.st.Incidents[hub].ID, t: t, detected: s.detected[key(t)], resumed: resumed}
 	if j.detected.IsZero() {
 		j.detected = s.now()
 	}
@@ -371,10 +375,12 @@ func (s *Service) enqueue(action string, hub common.Address, t monitor.Trigger, 
 	poke(w.wake)
 }
 
-// busy reports a pause of hub queued or in flight. Called with mu held.
+// busy reports a pause of hub queued, or in flight for its current
+// incident. Called with mu held.
 func (s *Service) busy(hub common.Address) bool {
 	w := s.w["pause"]
-	return (w.running != nil && w.running.hub == hub) || slices.ContainsFunc(w.queue, func(q *job) bool { return q.hub == hub })
+	return (w.running != nil && w.running.hub == hub && w.running.incident == s.st.Incidents[hub].ID) ||
+		slices.ContainsFunc(w.queue, func(q *job) bool { return q.hub == hub })
 }
 
 // Run works the queues, the F1 checks and the renewals until ctx ends.
@@ -571,13 +577,13 @@ func (s *Service) pauseHub(ctx context.Context, j *job) (err error) {
 	tm.decided = s.now()
 	if !renewDue(until, head.Time, s.pause) {
 		tm.outcome = "already paused until " + until.UTC().Format(time.RFC3339)
-		s.paused(j.hub, until)
+		s.paused(j, until)
 		return nil
 	}
 	s.mu.Lock()
-	_, open := s.st.Incidents[j.hub]
+	inc, open := s.st.Incidents[j.hub]
 	s.mu.Unlock()
-	if !open {
+	if !open || inc.ID != j.incident {
 		tm.outcome = "dropped: the incident closed (HubUnpaused) before the send"
 		return nil
 	}
@@ -596,7 +602,7 @@ func (s *Service) pauseHub(ctx context.Context, j *job) (err error) {
 		return fmt.Errorf("tx %s landed but P1 reads paused until %s", r.Hash.Hex(), until.UTC().Format(time.RFC3339))
 	}
 	tm.outcome = "paused until " + until.UTC().Format(time.RFC3339)
-	s.paused(j.hub, until)
+	s.paused(j, until)
 	sev := monitor.Page
 	if j.t.ID == "renewal" {
 		sev = monitor.Alert
@@ -622,12 +628,13 @@ func (s *Service) atReceipt(ctx context.Context, read func() error) error {
 	return err
 }
 
-func (s *Service) paused(hub common.Address, until time.Time) {
+// paused records the pause on the job's incident, if still open.
+func (s *Service) paused(j *job, until time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if inc, ok := s.st.Incidents[hub]; ok {
+	if inc, ok := s.st.Incidents[j.hub]; ok && inc.ID == j.incident {
 		inc.PausedUntil = until.UTC()
-		s.st.Incidents[hub] = inc
+		s.st.Incidents[j.hub] = inc
 	}
 }
 

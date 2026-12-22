@@ -64,7 +64,8 @@ type fakeChain struct {
 	readErr  error
 	failSel  []byte // reads of this selector fail
 	blockAts int
-	onCall   func(sel []byte) // called before each read, outside the lock
+	onCall   func(sel []byte)                         // called before each read, outside the lock
+	landed   map[common.Hash]map[common.Address]int64 // P1 paused-until at a receipt's block
 }
 
 func newChain() *fakeChain {
@@ -73,7 +74,8 @@ func newChain() *fakeChain {
 		hook: map[common.Address]hookCfg{hubA: p, hubB: p, hubC: p}, hist: map[common.Hash]map[common.Address]hookCfg{},
 		caps:    map[common.Address][2]uint16{hubA: {6409, 32008}, hubB: {6409, 32008}, hubC: {6409, 32008}},
 		borrows: map[common.Address]*big.Int{hubA: big.NewInt(0), hubB: big.NewInt(0), hubC: big.NewInt(0)}, paused: map[common.Address]bool{},
-		roles: map[[3]common.Hash]bool{}, keeper: common.HexToAddress("0x4ee"), admin: common.HexToAddress("0xad"), missing: map[common.Hash]int{}}
+		roles: map[[3]common.Hash]bool{}, keeper: common.HexToAddress("0x4ee"), admin: common.HexToAddress("0xad"), missing: map[common.Hash]int{},
+		landed: map[common.Hash]map[common.Address]int64{}}
 }
 
 func blockHash(n uint64) common.Hash {
@@ -139,7 +141,11 @@ func (c *fakeChain) CallAt(_ context.Context, msg ethereum.CallMsg, at common.Ha
 	case to == p1 && bytes.Equal(sel, selector("maxPauseDuration()")):
 		return w(i(c.maxPause)), nil
 	case to == p1 && bytes.Equal(sel, selector("cfg(address)")):
-		return w(i(1), i(0), i(0), i(3600), i(c.until[common.BytesToAddress(arg(0).Bytes())]), i(0), i(1e7), i(0), i(0)), nil
+		until := c.until
+		if l, ok := c.landed[at]; ok {
+			until = l
+		}
+		return w(i(1), i(0), i(0), i(3600), i(until[common.BytesToAddress(arg(0).Bytes())]), i(0), i(1e7), i(0), i(0)), nil
 	case to == orcl && bytes.Equal(sel, selector("getAssetConfig(address)")):
 		p := int64(0)
 		if c.paused[common.BytesToAddress(arg(0).Bytes())] {
@@ -171,7 +177,8 @@ type sent struct {
 }
 
 // fakeSender applies what it sends to the fake chain. hook runs first
-// (another instance acting); block holds Submit until closed.
+// (another instance acting); block holds the receipt (the tx has landed)
+// until closed.
 type fakeSender struct {
 	mu     sync.Mutex
 	addr   common.Address
@@ -199,15 +206,22 @@ func (s *fakeSender) Submit(_ context.Context, call chain.Call) (*chain.Receipt,
 	if hook != nil {
 		hook()
 	}
+	if err != nil {
+		if block != nil {
+			<-block
+		}
+		return nil, err
+	}
+	r := s.land(call.Data)
 	if block != nil {
 		<-block
 	}
-	if err != nil {
-		return nil, err
-	}
+	return r, nil
+}
+
+func (s *fakeSender) land(d []byte) *chain.Receipt {
 	s.c.mu.Lock()
 	defer s.c.mu.Unlock()
-	d := call.Data
 	switch {
 	case bytes.Equal(d[:4], selPause):
 		hub := common.BytesToAddress(d[4:36])
@@ -217,10 +231,11 @@ func (s *fakeSender) Submit(_ context.Context, call chain.Call) (*chain.Receipt,
 	case bytes.Equal(d[:4], selSetCaps):
 		s.c.caps[common.BytesToAddress(d[68:])] = [2]uint16{uint16(new(big.Int).SetBytes(d[4:36]).Uint64()), uint16(new(big.Int).SetBytes(d[36:68]).Uint64())}
 	}
-	h := crypto.Keccak256Hash(d)
+	h := crypto.Keccak256Hash(slices.Concat(d, big.NewInt(s.c.now.UnixNano()).Bytes()))
 	bh := crypto.Keccak256Hash(h[:])
 	s.c.missing[bh] = s.lag
-	return &chain.Receipt{Hash: h, Block: 1, BlockHash: bh}, nil
+	s.c.landed[bh] = maps.Clone(s.c.until)
+	return &chain.Receipt{Hash: h, Block: 1, BlockHash: bh}
 }
 
 func (s *fakeSender) sends() []sent {
@@ -578,6 +593,35 @@ func TestRenewal(t *testing.T) {
 	require.Equal(t, []sent{{p1, pauseData(hubB, 86400)}}, r2.guardian.sent)
 	require.Contains(t, r2.logs.String(), "dropped: the incident closed")
 	require.NotContains(t, r2.s.State().Incidents, hubA)
+}
+
+// A pause still waiting for its receipt when a person unpauses and a new
+// trigger arrives neither absorbs nor closes the new incident: the new
+// incident gets its own pause (finding-inflight-dedup.md).
+func TestStaleInflightPause(t *testing.T) {
+	r := newRig(t, true)
+	ctx := context.Background()
+	r.s.cfg.Hubs = []common.Address{hubA}
+	r.guardian.block = make(chan struct{})
+	r.s.Freeze(ctx, f2("0x01"))
+	done := make(chan struct{})
+	go func() { r.s.Step(ctx); close(done) }()
+	require.Eventually(t, func() bool { return len(r.guardian.sends()) == 1 }, 5*time.Second, time.Millisecond)
+
+	r.c.set(func() { r.c.until[hubA] = 0 }) // R15 unpause, seen as HubUnpaused
+	r.s.Release(hubA)
+	r.c.advance(time.Second)
+	r.s.Freeze(ctx, f2("0x02"))
+	close(r.guardian.block)
+	<-done
+	r.c.advance(time.Second)
+	r.s.Step(ctx)
+	r.c.advance(time.Second)
+	r.s.Step(ctx)
+	require.NotZero(t, r.c.until[hubA], "the new incident's pause")
+	require.Len(t, r.guardian.sends(), 2)
+	require.Regexp(t, `"trigger_tx":"`+common.HexToHash("0x02").Hex()+`".*"outcome":"paused until`, r.logs.String(), "sent for the trigger, not a later renewal")
+	require.Equal(t, []common.Hash{common.HexToHash("0x02")}, r.s.State().Incidents[hubA].Triggers)
 }
 
 // F1 fallback: nothing before 30 s of chain time; then the asset's hubs are
