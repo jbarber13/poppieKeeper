@@ -89,7 +89,7 @@ func TestFreezeInstanceC(t *testing.T) {
 	var routeMu sync.Mutex
 	var sent []string
 	router := monitor.NewRouter(log, p.Name, func(m string) { routeMu.Lock(); sent = append(sent, m); routeMu.Unlock() }, time.Now)
-	svc := newFreeze(t, ctx, client, p, exp, guardian, capsKey, router.Events, log)
+	svc := newFreeze(t, ctx, client, p, exp, guardian, capsKey, 200*time.Millisecond, 500*time.Millisecond, router.Events, log)
 	go svc.Run(ctx)
 
 	dir := t.TempDir()
@@ -299,16 +299,21 @@ func newKey(t *testing.T) *chain.Local {
 	return l
 }
 
+// newFreeze builds the freeze service as cmd/monitor does (10 s confirm
+// timeout); caps may be nil (no governor); tick and renew 0 are the defaults.
 func newFreeze(t *testing.T, ctx context.Context, c *chain.Client, p *profile.Profile, exp *monitor.Expect, guardian, caps *chain.Local,
-	route func([]monitor.Finding), log *slog.Logger) *freeze.Service {
+	tick, renew time.Duration, route func([]monitor.Finding), log *slog.Logger) *freeze.Service {
 	sp := *p
 	sp.Sender.ConfirmTimeout = profile.Duration{Duration: 10 * time.Second}
 	g, err := chain.NewSender(ctx, c, guardian, &sp)
 	require.NoError(t, err)
-	k, err := chain.NewSender(ctx, c, caps, &sp)
-	require.NoError(t, err)
+	var k freeze.Sender
+	if caps != nil {
+		k, err = chain.NewSender(ctx, c, caps, &sp)
+		require.NoError(t, err)
+	}
 	cfg := freeze.ConfigOf(exp, p.ExpectedKeeper)
-	cfg.Tick, cfg.Renew = 200*time.Millisecond, 500*time.Millisecond
+	cfg.Tick, cfg.Renew = tick, renew
 	s, err := freeze.New(ctx, cfg, c, g, k, route, log, time.Now)
 	require.NoError(t, err)
 	return s

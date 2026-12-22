@@ -594,11 +594,45 @@ type proxy struct {
 	mu       sync.Mutex
 	estimate func(data []byte) error
 	lie      byte // non-zero: answer every eth_call with its last byte xor lie
+	outage   outage
+}
+
+// outage makes a proxy fail every request: drop closes the connection (a
+// dead provider), hang answers nothing until the client gives up (a
+// blackholed one).
+type outage int
+
+const (
+	up outage = iota
+	drop
+	hang
+)
+
+func (p *proxy) set(o outage) {
+	p.mu.Lock()
+	p.outage = o
+	p.mu.Unlock()
 }
 
 func newProxy(t *testing.T, target string) *proxy {
 	p := &proxy{}
 	p.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p.mu.Lock()
+		o := p.outage
+		p.mu.Unlock()
+		switch o {
+		case drop:
+			if c, _, err := http.NewResponseController(w).Hijack(); err == nil {
+				c.Close()
+			}
+			return
+		case hang:
+			select {
+			case <-r.Context().Done():
+			case <-time.After(time.Minute):
+			}
+			return
+		}
 		body, err := io.ReadAll(r.Body)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
@@ -694,20 +728,21 @@ var (
 	forks   = map[string]*fork{}
 )
 
-// sharedFork starts one anvil fork per block per test binary (killed in
-// TestMain). Starting anvil is the flaky step in this environment, so it
-// is done once per block.
-func sharedFork(t *testing.T, url, block string) (string, *rpc.Client) {
+// sharedFork starts one anvil fork per block and extra anvil arguments per
+// test binary (killed in TestMain). Starting anvil is the flaky step in
+// this environment, so it is done once per block.
+func sharedFork(t *testing.T, url, block string, args ...string) (string, *rpc.Client) {
 	t.Helper()
+	key := strings.Join(append([]string{block}, args...), " ")
 	forksMu.Lock()
-	f, ok := forks[block]
+	f, ok := forks[key]
 	if !ok {
 		f = &fork{}
-		forks[block] = f
+		forks[key] = f
 	}
 	forksMu.Unlock()
 	f.once.Do(func() {
-		f.url, f.rpc, f.proc, f.err = startAnvil(url, block)
+		f.url, f.rpc, f.proc, f.err = startAnvil(url, block, args...)
 	})
 	if f.rpc == nil {
 		t.Fatalf("anvil did not come up: %s", f.err)
@@ -728,7 +763,7 @@ func TestMain(m *testing.M) {
 // startAnvil starts a fork, retrying: in this environment DNS for the RPC
 // host sometimes resolves to an unreachable address and anvil exits with
 // "failed to fetch network chain ID" (connect timeout).
-func startAnvil(forkURL, block string) (string, *rpc.Client, *exec.Cmd, string) {
+func startAnvil(forkURL, block string, extra ...string) (string, *rpc.Client, *exec.Cmd, string) {
 	var lastOut string
 	for attempt := 1; attempt <= 10; attempt++ {
 		port, err := freePortErr()
@@ -736,8 +771,8 @@ func startAnvil(forkURL, block string) (string, *rpc.Client, *exec.Cmd, string) 
 			return "", nil, nil, err.Error()
 		}
 		var out strings.Builder
-		anvil := exec.Command("anvil", "--fork-url", forkURL, "--fork-block-number", block,
-			"--port", fmt.Sprint(port), "--no-rate-limit", "--silent")
+		anvil := exec.Command("anvil", append([]string{"--fork-url", forkURL, "--fork-block-number", block,
+			"--port", fmt.Sprint(port), "--no-rate-limit", "--silent"}, extra...)...)
 		anvil.Stderr = &out
 		if err := anvil.Start(); err != nil {
 			return "", nil, nil, err.Error()
