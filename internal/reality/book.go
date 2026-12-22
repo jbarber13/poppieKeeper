@@ -117,7 +117,7 @@ func (b *Book) Apply(evs []Event) []Notice {
 				Detail: fmt.Sprintf("token %s delisted at block %d (tx %s)", ev.Emitter.Hex(), ev.Block, ev.Tx.Hex())})
 		case EventRelisted:
 			out = append(out, Notice{Kind: NoticeRelisted, Token: ev.Emitter,
-				Detail: fmt.Sprintf("token %s relisted at block %d (tx %s); stays held until cleared from issuers.reality.delisted", ev.Emitter.Hex(), ev.Block, ev.Tx.Hex())})
+				Detail: fmt.Sprintf("token %s relisted at block %d (tx %s); stays held until `poppie state clear-delisted`", ev.Emitter.Hex(), ev.Block, ev.Tx.Hex())})
 		case EventWindowChanged:
 			out = append(out, Notice{Kind: NoticeWindowChanged, Token: ev.Emitter,
 				Detail: fmt.Sprintf("registry execution window changed %v -> %v at block %d (tx %s)", ev.OldValue, ev.NewValue, ev.Block, ev.Tx.Hex())})

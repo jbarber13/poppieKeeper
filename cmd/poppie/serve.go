@@ -37,7 +37,7 @@ func serve(ctx context.Context, cfg *config.Config, p *profile.Profile) error {
 		log.Warn("test tier: running without these guarantees", "event", "relaxed_guarantees", "relaxed", keeper.Gaps(f))
 	}
 	if !f.GateOff && f.SecondSources == 0 {
-		log.Error("stock gate on with no second source: every cycle fails closed", "event", "no_second_sources", "error_kind", "no_second_sources")
+		log.Error("stock gate on with no second source: every cycle fails closed", "event", "no_second_sources", "code", "no_second_sources")
 	}
 	ctx, stop := signal.NotifyContext(ctx, syscall.SIGTERM, syscall.SIGINT)
 	defer stop()

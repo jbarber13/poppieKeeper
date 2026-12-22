@@ -19,7 +19,6 @@
     "balance_warn_wei": "2500000000000000"
   },
   "sender": {
-    "gas_buffer_bps": 2000,
     "gas_limit_buffer_bps": 5000,
     "max_fee_per_gas_wei": "1000000000",
     "max_gas_limit": 10000000,

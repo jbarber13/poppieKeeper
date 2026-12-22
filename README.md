@@ -9,18 +9,22 @@ implementation. Deployed on Fly.io as `poppie-arb-keeper` (Arbitrum test instanc
 
 ```
 cmd/poppie/           main and subcommands
+cmd/monitor/          the security watcher (Monitor.md) and, with freeze keys, the D21 freeze service
 internal/profile/     embedded per-deployment profile (profiles/<name>.json): addresses, assets, every threshold
 internal/state/       state.json (schema 1) and the operator log; file store (flock + generation CAS) or GCS store
 internal/decide/      pure decisions: code table, session select, stock gate, guards, skip streaks, holds
 internal/issuer/      Issuer interface and registry
 internal/reality/     Reality rToken issuer: registry events, book, multiplier gate, reader
 internal/datastreams/ Data Streams fetch, decode, feed binding, DON signature verification
-internal/quotes/      D11 second source: Alpaca market data, free IEX feed (latest trade per name)
+internal/quotes/      D11 second source: Alpaca market data, the profile's feed (latest trade per name)
 internal/chain/       RPC client (block-hash pinned reads), log follower, oracle ABI, sender, signers, DON configs
 internal/alert/       severity routing, dedupe, log and Discord sinks
 internal/keeper/      the service: main loop, push cycle, D21, /status, /healthz
 internal/authority/   post-quantum authority signer and keeper-account digest
-deploy/               Dockerfile and fly.toml
+internal/monitor/     the watcher: alert catalogue, expected state (manifest and configuration), state diff, routing
+internal/freeze/      the D21 freeze service: P1 pause with renewals, hub borrow-cap freeze
+deploy/               Dockerfile and fly.toml (keeper)
+deploy/monitor/       Dockerfile and fly.toml (monitor)
 test/arbfork/         end-to-end scenarios on an anvil fork of Arbitrum
 ```
 
@@ -39,8 +43,9 @@ real service (follower, push cycles, D21, operator log, HTTP) against fake Data 
 credentials and fails if any ticker is missing; it logs names whose last trade is older than 15 min.
 
 To run the binary against an anvil fork of the live instance, fork Arbitrum (`anvil --fork-url $ARB_RPC_URL`),
-point `POPPIE_RPC_URL` at it and use the instance's keeper key (the keeper refuses to start unless the signer is the
-profile's expected keeper and `oracle.keeper()`):
+point `POPPIE_RPC_URL` at it and use the instance's keeper key (the keeper refuses to start unless the signer is
+`oracle.keeper()` and the profile's `expected_keeper` or one of its optional `standby_keepers`; a listed standby takes
+over after `setKeeper` without a new build, K-59B):
 
 ```
 export POPPIE_PROFILE=arbitrum-c POPPIE_RPC_URL=http://127.0.0.1:8545 POPPIE_STATE_DIR=./.state \
@@ -58,7 +63,7 @@ Only endpoints and secrets; everything else is in the profile. Secrets are unset
 | Variable | |
 |---|---|
 | `POPPIE_PROFILE` | embedded profile name (`arbitrum-c`) |
-| `POPPIE_RPC_URLS` | Arbitrum read endpoints, comma separated (the read quorum, K-71; secrets: may carry API keys); the first also sends transactions. `POPPIE_RPC_URL` is the one-endpoint form (set one of the two) |
+| `POPPIE_RPC_URLS` | Arbitrum read endpoints, comma separated (the read quorum, K-71; secrets: may carry API keys); transactions go to all of them. `POPPIE_RPC_URL` is the one-endpoint form (set one of the two) |
 | `POPPIE_LOG_RPC_URL` | `eth_getLogs` endpoint (K-72), default the first read endpoint |
 | `POPPIE_STATE_DIR` | state directory for the file store, default `/data` |
 | `GOOGLE_APPLICATION_CREDENTIALS` | service-account key for the GCS state store |
@@ -104,8 +109,10 @@ kept 30 days); restore one by copying a noncurrent generation over `state.json`.
 
 An `AdminPriceForced` on an asset that was not paused at that block is answered with `pauseAssets([asset])` from
 the keeper key (at most 5 per rolling hour; beyond that `emergency_pause_rate_limited` pages and nothing is sent).
-It ignores the halt latch, the balance floor and second sources, waits while the sequencer is down, and preempts a
-running push before its next chunk. A landed pause pages `emergency_pause_sent` and holds the name until an operator
+It ignores the halt latch, the balance floor and second sources, waits while the sequencer is down, and goes before
+every chunk of a push, the first included; a name it paused, or whose pause is still queued, is dropped from that push
+(`operator_hold`). Only the reads of a running cycle are not interrupted. Queued pauses are part of the state
+(`d21.pending`), so a restart sends them. A landed pause pages `emergency_pause_sent` and holds the name until an operator
 releases it. A legitimate price fix therefore goes:
 
 1. pause the asset (`pauseAssets`, admin or keeper);
@@ -130,8 +137,9 @@ of these is missing; `poppie config validate --tier production` prints the list:
 - Data Streams DON signature verification (K-14; on unless the profile sets `data_streams.unverified_reports`,
   which only the test tier may).
 
-The stock gate (D11) compares each name's Data Streams mid, before the multiplier, with Alpaca's latest IEX trade
-(`GET data.alpaca.markets/v2/stocks/snapshots?feed=iex`, all names in one request, credentials in headers). A name
+The stock gate (D11) compares each name's Data Streams mid, before the multiplier, with Alpaca's latest trade
+(`GET data.alpaca.markets/v2/stocks/snapshots?feed=iex`, all names in one request, credentials in headers; the feed is
+the profile's `stock_gate.feed`, `iex` when absent). A name
 passes only if the trade is within the session's `max_quote_age` and agrees within its `tolerance`; an older or
 missing trade is no data and the name fails closed (`no_fresh_second_source`, pages on the second run), a
 disagreement pages at once (`second_source_disagrees`), and a failed request skips every name and pages
@@ -147,7 +155,8 @@ survive one outage; two need both). The pinned block is the highest block a majo
 `follower.pin_depth`, at the hash the majority serves. An endpoint that answers differently from the majority is
 logged and pages `rpc_dissent` once per cycle; a read with no majority fails the cycle `rpc_no_quorum` (counts
 toward the halt latch). Every endpoint's chain ID is checked at start (one on another chain refuses to start; a
-majority must answer). Transactions, nonces, gas estimates and the base fee use the first endpoint only. The log
+majority must answer). Transactions are broadcast to every endpoint; nonces, gas estimates and the base fee come from
+the first endpoint that answers, in order. The log
 scan runs on one endpoint (`POPPIE_LOG_RPC_URL`); after each range it must report the range end's hash the read
 quorum agreed on, otherwise the cursor stays, `rpc_log_mismatch` pages and every name is held
 (`reality_registry_incomplete`). `make smoke-rpc` probes free endpoints (2026-12-21: arb1, publicnode, drpc and

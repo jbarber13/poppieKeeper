@@ -209,7 +209,7 @@ func (s *Server) AsymmetricSign(ctx context.Context, req *kmspb.AsymmetricSignRe
 		if code == codes.OK {
 			code = codes.Unavailable
 		}
-		return nil, status.Errorf(code, "kmsemu: injected failure")
+		return nil, status.Errorf(code, "kmsfake: injected failure")
 	}
 	if s.isMLDSA(req.GetName()) {
 		return s.mldsaSign(req, f)
@@ -242,7 +242,7 @@ func (s *Server) AsymmetricSign(ctx context.Context, req *kmspb.AsymmetricSignRe
 
 func (s *Server) mldsaPublicKey(req *kmspb.GetPublicKeyRequest, f Faults) (*kmspb.PublicKey, error) {
 	if req.GetPublicKeyFormat() != kmspb.PublicKey_NIST_PQC {
-		return nil, status.Errorf(codes.InvalidArgument, "kmsemu: ml-dsa-44 public key is served in NIST_PQC format only")
+		return nil, status.Errorf(codes.InvalidArgument, "kmsfake: ml-dsa-44 public key is served in NIST_PQC format only")
 	}
 	alg := kmspb.CryptoKeyVersion_PQ_SIGN_ML_DSA_44
 	if f.WrongAlgorithm {
@@ -259,7 +259,7 @@ func (s *Server) mldsaPublicKey(req *kmspb.GetPublicKeyRequest, f Faults) (*kmsp
 func (s *Server) mldsaSign(req *kmspb.AsymmetricSignRequest, f Faults) (*kmspb.AsymmetricSignResponse, error) {
 	data := req.GetData()
 	if len(data) == 0 || req.GetDigest() != nil {
-		return nil, status.Errorf(codes.InvalidArgument, "kmsemu: ml-dsa-44 (pure) signs the data field, not a digest")
+		return nil, status.Errorf(codes.InvalidArgument, "kmsfake: ml-dsa-44 (pure) signs the data field, not a digest")
 	}
 	if f.CorruptSignature {
 		d := make([]byte, len(data))

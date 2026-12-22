@@ -78,7 +78,6 @@ type Keeper struct {
 
 // Sender holds transaction limits.
 type Sender struct {
-	GasBufferBps      uint64   `json:"gas_buffer_bps"`
 	GasLimitBufferBps uint64   `json:"gas_limit_buffer_bps"`
 	MaxFeePerGasWei   Wei      `json:"max_fee_per_gas_wei"`
 	MaxGasLimit       uint64   `json:"max_gas_limit"`

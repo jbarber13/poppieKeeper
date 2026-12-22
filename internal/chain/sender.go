@@ -232,13 +232,14 @@ func (x *Sender) broadcast(ctx context.Context, call Call, nonce, gas uint64, pr
 	}
 	// Arbitrum orders transactions first come, first served and ignores
 	// priority fees, so the tip is always zero.
-	feeCap, tipCap, err := Fees(h.BaseFee.ToInt(), new(big.Int), x.cfg.GasBufferBps, x.cfg.MaxFeePerGasWei.Int)
+	tip := new(big.Int)
+	feeCap, err := Fees(h.BaseFee.ToInt(), tip, x.cfg.MaxFeePerGasWei.Int)
 	if err != nil {
 		return nil, err
 	}
 	tx := prev
 	if prev == nil || feeCap.Cmp(prev.GasFeeCap()) > 0 {
-		unsigned := types.NewTx(&types.DynamicFeeTx{ChainID: x.c.chainID, Nonce: nonce, GasTipCap: tipCap, GasFeeCap: feeCap,
+		unsigned := types.NewTx(&types.DynamicFeeTx{ChainID: x.c.chainID, Nonce: nonce, GasTipCap: tip, GasFeeCap: feeCap,
 			Gas: gas, To: &call.To, Data: call.Data})
 		if tx, err = x.signer.SignTx(ctx, unsigned, x.c.chainID); err != nil {
 			return nil, fmt.Errorf("sign: %w", err)
@@ -343,21 +344,19 @@ func GasLimit(est, bufferBps, max uint64) (uint64, error) {
 	return min(est+est*bufferBps/10_000, max), nil
 }
 
-// Fees prices a dynamic-fee transaction: the tip buffered by bufferBps, and
-// a fee cap of twice the base fee plus the tip, clamped to maxFee. It fails
-// when the base fee plus the tip already exceeds maxFee.
-func Fees(baseFee, tip *big.Int, bufferBps uint64, maxFee *big.Int) (feeCap, tipCap *big.Int, err error) {
-	tipCap = new(big.Int).Mul(tip, new(big.Int).SetUint64(10_000+bufferBps))
-	tipCap.Div(tipCap, big.NewInt(10_000))
-	if floor := new(big.Int).Add(baseFee, tipCap); floor.Cmp(maxFee) > 0 {
-		return nil, nil, fmt.Errorf("base fee %s + tip %s wei above max fee per gas %s", baseFee, tipCap, maxFee)
+// Fees is the fee cap of a dynamic-fee transaction: twice the base fee plus
+// the tip, clamped to maxFee. It fails when the base fee plus the tip
+// already exceeds maxFee.
+func Fees(baseFee, tip, maxFee *big.Int) (*big.Int, error) {
+	if floor := new(big.Int).Add(baseFee, tip); floor.Cmp(maxFee) > 0 {
+		return nil, fmt.Errorf("base fee %s + tip %s wei above max fee per gas %s", baseFee, tip, maxFee)
 	}
-	feeCap = new(big.Int).Mul(baseFee, big.NewInt(2))
-	feeCap.Add(feeCap, tipCap)
+	feeCap := new(big.Int).Mul(baseFee, big.NewInt(2))
+	feeCap.Add(feeCap, tip)
 	if feeCap.Cmp(maxFee) > 0 {
 		feeCap = new(big.Int).Set(maxFee)
 	}
-	return feeCap, tipCap, nil
+	return feeCap, nil
 }
 
 func last(txs []*types.Transaction) *types.Transaction {
