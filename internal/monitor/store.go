@@ -43,6 +43,24 @@ type State struct {
 	Open map[string]time.Time `json:"open"`
 	// LastRefresh is the block time of the last PricesRefreshed (M-23).
 	LastRefresh time.Time `json:"last_refresh,omitzero"`
+	// Freeze is the freeze service's state, so a restart resumes renewals.
+	Freeze FreezeState `json:"freeze,omitzero"`
+}
+
+// FreezeState is what the freeze service remembers (POP-127).
+type FreezeState struct {
+	// Incidents are the open D21 incidents by hub.
+	Incidents map[common.Address]Incident `json:"incidents,omitempty"`
+	// Pending are F1-fallback checks not yet due.
+	Pending []Trigger `json:"pending,omitempty"`
+}
+
+// Incident is one hub under a D21 P1 pause.
+type Incident struct {
+	Trigger Trigger   `json:"trigger"` // the trigger that opened it
+	Opened  time.Time `json:"opened"`
+	// PausedUntil is the P1 pause end last read or set; zero before the first pause.
+	PausedUntil time.Time `json:"paused_until,omitzero"`
 }
 
 func (s *State) normalise() {

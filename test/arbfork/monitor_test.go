@@ -38,6 +38,10 @@ func (f *freezer) Freeze(_ context.Context, t monitor.Trigger) {
 	f.mu.Unlock()
 }
 
+func (f *freezer) Release(common.Address) {}
+
+func (f *freezer) State() monitor.FreezeState { return monitor.FreezeState{} }
+
 // findings are the finding log lines written so far.
 func (l *lockedWriter) findings() []map[string]any {
 	l.mu.Lock()

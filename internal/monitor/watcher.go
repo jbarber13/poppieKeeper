@@ -35,7 +35,7 @@ type Deps struct {
 	Client  *chain.Client
 	Store   *Store
 	Router  *Router
-	Freezer Freezer // nil until POP-127
+	Freezer Freezer // nil: no freeze keys
 	Log     *slog.Logger
 	Listen  string // "": no HTTP server
 	// Heartbeat is a URL pinged each beat for an external dead-man service (M-88); "": off.
@@ -213,6 +213,12 @@ func (w *Watcher) Handle(ctx context.Context, b chain.Batch) {
 		w.st.Seen[k] = f.Block
 		if f.Sev >= Alert {
 			w.attribute(ctx, &f)
+			if f.ID == "M-60" && w.d.Exp.FreezeKey(f.Sender) {
+				f.Sev, f.Reason = Log, "by a freeze key (D21)"
+			}
+			if f.ID == "M-61" && w.d.Freezer != nil {
+				w.d.Freezer.Release(f.Target)
+			}
 			w.dispatch(ctx, &f)
 			w.diffDue = true
 		}
@@ -260,7 +266,8 @@ func (w *Watcher) dispatch(ctx context.Context, f *Finding) {
 		return
 	}
 	if w.d.Freezer != nil {
-		w.d.Freezer.Freeze(ctx, Trigger{Kind: f.Trigger, ID: f.ID, Contract: f.Contract, Tx: f.Tx, LogIndex: f.LogIndex, Block: f.Block, Reason: f.Reason})
+		w.d.Freezer.Freeze(ctx, Trigger{Kind: f.Trigger, ID: f.ID, Contract: f.Contract, Tx: f.Tx, LogIndex: f.LogIndex, Block: f.Block,
+			BlockTime: f.BlockTime, Target: f.Target, Reason: f.Reason})
 		return
 	}
 	if f.Trigger == F1Fallback {
@@ -383,6 +390,9 @@ func (w *Watcher) Heartbeat(ctx context.Context) {
 
 func (w *Watcher) save() {
 	now := w.d.Now()
+	if w.d.Freezer != nil {
+		w.st.Freeze = w.d.Freezer.State()
+	}
 	if err := w.d.Store.Save(w.st, now); err != nil {
 		w.d.Router.Events([]Finding{{ID: "state_save_failed", Sev: Page, Event: "state", Subject: "save", Args: err.Error()}})
 		if errors.Is(err, state.ErrConflict) {

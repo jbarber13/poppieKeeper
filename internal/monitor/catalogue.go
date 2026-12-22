@@ -64,6 +64,7 @@ type Verdict struct {
 	Trigger  Kind
 	Expected string
 	Reason   string
+	Target   common.Address // the asset (M-1) or hub (M-61) a freezer acts on
 }
 
 const (
@@ -123,8 +124,10 @@ var Catalogue = []Row{
 	{ID: "M-55", Role: RoleGovernor, Event: roleGranted, Sev: Page, Runbook: "R6, R21", Expected: noIntent},
 	{ID: "M-55", Role: RoleGovernor, Event: roleRevoked, Sev: Page, Runbook: "R6, R21", Eval: revoked},
 
-	{ID: "M-60", Role: RoleP1, Event: "HubPaused(address indexed hub,uint40 until)", Sev: Page, Runbook: "R15", Expected: "no pause by a freeze service for an open incident (none wired)"},
-	{ID: "M-61", Role: RoleP1, Event: "HubUnpaused(address indexed hub)", Sev: Page, Runbook: "R15, R3"},
+	{ID: "M-60", Role: RoleP1, Event: "HubPaused(address indexed hub,uint40 until)", Sev: Page, Runbook: "R15", Expected: "a pause only by a freeze key (logged)"},
+	{ID: "M-61", Role: RoleP1, Event: "HubUnpaused(address indexed hub)", Sev: Page, Runbook: "R15, R3", Eval: func(e *Event) (Verdict, bool) {
+		return Verdict{Sev: Page, Target: e.addr("hub"), Reason: "closes the freeze renewals for this hub"}, true
+	}},
 	{ID: "M-62", Role: RoleP1, Event: "HubSet(address indexed hub,uint128 limit,uint32 window,uint16 feeBps,address feeReceiver,uint8 flash)", Sev: Page, Runbook: "R6, R15", Eval: m62},
 	{ID: "M-63", Role: RoleP1, Event: "DebtCapSet(address indexed hub,uint256 cap)", Sev: Page, Runbook: "R6", Expected: "debtCap 0 (Monitor.md 2.4)"},
 	{ID: "M-64", Role: RoleP1, Event: "Denied(address indexed account)", Sev: Page, Runbook: "R21", Expected: "no denylist use (denylister unassigned at launch)"},
@@ -189,7 +192,6 @@ var NotBuilt = []struct{ ID, Reason string }{
 	{"M-79", "needs the Safe transaction service: POP-119"},
 	{"M-81", "GCP audit logs: separate log-based policies"},
 	{"M-84", "USDC depeg: needs the Chainlink USDC/USD address (POP-119)"},
-	{"M-87", "freeze actions: POP-127"},
 	{"M-88", "external dead-man service: the watcher only sends its heartbeat"},
 	{"M-96", "needs the registry action book (the keeper pages registry_duplicate_open, registry_action_unexecuted)"},
 	{"M-101..M-104", "Reality public API and payout float: risk runner"},
@@ -401,7 +403,7 @@ func (d *Decoder) Decode(ctx context.Context, l types.Log, tx []types.Log) (Find
 			v, ok = r.Eval(e)
 		}
 		if ok {
-			f.ID, f.Sev, f.Trigger, f.Expected, f.Reason, f.Runbook = r.ID, v.Sev, v.Trigger, v.Expected, v.Reason, r.Runbook
+			f.ID, f.Sev, f.Trigger, f.Expected, f.Reason, f.Runbook, f.Target = r.ID, v.Sev, v.Trigger, v.Expected, v.Reason, r.Runbook, v.Target
 			return f, true
 		}
 	}
@@ -444,7 +446,7 @@ func expect(f func(*Event) string) func(*Event) (Verdict, bool) {
 func (e *Event) row() *parsed { return e.d.rows[key{e.Role, e.Log.Topics[0]}][0] }
 
 func m1(e *Event) (Verdict, bool) {
-	v := Verdict{Sev: AutoFreeze, Trigger: F1Fallback, Expected: "no forced price (no intent registry); the keeper pauses the asset in-process (F1)"}
+	v := Verdict{Sev: AutoFreeze, Trigger: F1Fallback, Target: e.addr("asset"), Expected: "no forced price (no intent registry); the keeper pauses the asset in-process (F1)"}
 	if e.d.Paused == nil {
 		v.Reason = "paused state not read: assumed unpaused"
 		return v, true

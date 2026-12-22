@@ -18,11 +18,14 @@ var files embed.FS
 // Config is the monitor configuration (Monitor.md 2.4): what the manifest
 // does not hold.
 type Config struct {
-	Comment       string           `json:"_comment"`
-	Name          string           `json:"name"`
-	Governor      *common.Address  `json:"governor"`
-	Safes         []Safe           `json:"safes"`
-	FreezeKeys    []common.Address `json:"freeze_keys"`
+	Comment    string           `json:"_comment"`
+	Name       string           `json:"name"`
+	Governor   *common.Address  `json:"governor"`
+	Safes      []Safe           `json:"safes"`
+	FreezeKeys []common.Address `json:"freeze_keys"`
+	// GuardianKeys are the freeze keys that must hold P1 GUARDIAN_ROLE (the
+	// rest are cap keys).
+	GuardianKeys  []common.Address `json:"guardian_keys,omitempty"`
 	StandbyKeeper *common.Address  `json:"standby_keeper"`
 	RFQPayout     common.Address   `json:"rfq_payout"`
 	// ConfigFlags are the hubs' expected EVK config flags (bit 0:

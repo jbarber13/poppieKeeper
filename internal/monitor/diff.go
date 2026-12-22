@@ -407,7 +407,7 @@ func (d *diff) p1Roles(p1 common.Address) {
 			}
 		})
 	}
-	for _, k := range d.e.C.FreezeKeys {
+	for _, k := range d.e.C.GuardianKeys {
 		item := "P1 GUARDIAN_ROLE held by freeze key " + k.Hex()
 		d.read("M-66", p1, item, 1, cd("hasRole(bytes32,address)", guardianRole, k), func(w words) {
 			if w.u(0) != 1 {

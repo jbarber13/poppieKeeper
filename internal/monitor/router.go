@@ -31,6 +31,8 @@ type Finding struct {
 	Runbook   string
 	// Subject tells state differences of one row and contract apart.
 	Subject string
+	// Target is the asset (M-1) or hub (M-61) a freezer acts on.
+	Target common.Address
 }
 
 // Planned is always false: there is no intent registry (Monitor.md 5.3).
@@ -57,12 +59,20 @@ type Trigger struct {
 	Tx       common.Hash
 	LogIndex uint
 	Block    uint64
-	Reason   string
+	// BlockTime is t0 for the freeze timing record (POP-128).
+	BlockTime time.Time
+	// Target is the asset of an F1-fallback trigger.
+	Target common.Address
+	Reason string
 }
 
-// Freezer acts on triggers (POP-127). Freeze must not block.
+// Freezer acts on triggers (POP-127). No method blocks.
 type Freezer interface {
 	Freeze(ctx context.Context, t Trigger)
+	// Release stops the renewals for hub: HubUnpaused seen (M-61).
+	Release(hub common.Address)
+	// State is the freeze state to persist with the watcher's.
+	State() FreezeState
 }
 
 // Reminder is how long a standing condition stays quiet.
