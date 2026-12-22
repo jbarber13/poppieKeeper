@@ -46,6 +46,8 @@ var (
 	selSetCaps = selector("setCaps(uint16,uint16)")
 	errNoCaps  = errors.New("cap freeze needed (hook not P1) but no governor or cap key is configured")
 	capsRole   = crypto.Keccak256Hash([]byte("CAPS_EMERGENCY_ROLE"))
+	// guardianRole is P1's.
+	guardianRole = crypto.Keccak256Hash([]byte("GUARDIAN_ROLE"))
 )
 
 // Reader is the chain reads the service needs (*chain.Client).
@@ -139,10 +141,11 @@ type Service struct {
 	blocked   map[string]time.Time // checks waiting on the head: since
 	lastRenew time.Time
 	lastID    uint64 // last incident ID
+	lastRoles time.Time
 }
 
-// New reads P1's maxPauseDuration and refuses an inconsistent or unsafe key
-// set (checkKeys). caps may be nil only with no governor; route pages
+// New reads P1's maxPauseDuration, refuses an inconsistent or unsafe key set
+// (checkKeys) and pages a missing role (checkRoles). caps may be nil only with no governor; route pages
 // (monitor Router.Events).
 func New(ctx context.Context, cfg Config, r Reader, guardian, caps Sender, route func([]monitor.Finding), log *slog.Logger, now func() time.Time) (*Service, error) {
 	switch {
@@ -177,6 +180,8 @@ func New(ctx context.Context, cfg Config, r Reader, guardian, caps Sender, route
 	if s.pause <= 0 {
 		return nil, errors.New("freeze: P1 maxPauseDuration is 0")
 	}
+	s.lastRoles = now()
+	s.checkRoles(ctx, head.Hash)
 	log.Info("freeze service ready", "event", "freeze_start", "guardian", guardian.Address().Hex(), "cap_key", addr(caps),
 		"pause_s", int(s.pause.Seconds()), "hubs", len(cfg.Hubs))
 	return s, nil
@@ -235,11 +240,11 @@ func (s *Service) checkKeys(ctx context.Context, at common.Hash) error {
 			}
 		}
 		for _, r := range rs {
-			w, err := s.call(ctx, r.on, at, 1, slices.Concat(selector("hasRole(bytes32,address)"), r.id[:], common.LeftPadBytes(k.Bytes(), 32)))
+			has, err := s.hasRole(ctx, r.on, at, r.id, k)
 			if err != nil {
 				return fmt.Errorf("%s of freeze key %s: %w", r.name, k.Hex(), err)
 			}
-			if new(big.Int).SetBytes(w[0]).Sign() != 0 {
+			if has {
 				roles = append(roles, role{k, r.name, r.id})
 			}
 		}
@@ -248,6 +253,47 @@ func (s *Service) checkKeys(ctx context.Context, at common.Hash) error {
 		return fmt.Errorf("freeze key %s holds %s: the freeze keys must hold no loosening role", roles[0].on.Hex(), roles[0].name)
 	}
 	return nil
+}
+
+func (s *Service) hasRole(ctx context.Context, on common.Address, at, id common.Hash, k common.Address) (bool, error) {
+	w, err := s.call(ctx, on, at, 1, slices.Concat(selector("hasRole(bytes32,address)"), id[:], common.LeftPadBytes(k.Bytes(), 32)))
+	return err == nil && new(big.Int).SetBytes(w[0]).Sign() != 0, err
+}
+
+// checkRoles pages M-87 for a key without the role its action needs (P1
+// GUARDIAN_ROLE for the pause, the governor's CAPS_EMERGENCY_ROLE for the
+// cap freeze), and its recovery. It never stops the service.
+func (s *Service) checkRoles(ctx context.Context, at common.Hash) {
+	check := func(action string, on common.Address, name string, id common.Hash, k common.Address) {
+		switch has, err := s.hasRole(ctx, on, at, id, k); {
+		case err != nil:
+			s.log.Warn("freeze key role unreadable", "event", "freeze_role_unread", "role", name, "key", k.Hex(), "error", err.Error())
+		case !has:
+			s.fail(on, action, fmt.Errorf("freeze key %s does not hold %s", k.Hex(), name), "its freeze action would revert: grant the role", 0)
+		default:
+			s.ok(on, action)
+		}
+	}
+	check("guardian role", s.cfg.P1, "P1 GUARDIAN_ROLE", guardianRole, s.guardian.Address())
+	if s.caps != nil {
+		check("cap role", *s.cfg.Governor, "governor CAPS_EMERGENCY_ROLE", capsRole, s.caps.Address())
+	}
+}
+
+// roles re-checks the keys' roles every Renew. It runs on the cap queue's
+// goroutine, so a pause never waits for it.
+func (s *Service) roles(ctx context.Context) {
+	now := s.now()
+	if now.Sub(s.lastRoles) < s.cfg.Renew {
+		return
+	}
+	s.lastRoles = now
+	head, err := s.r.Head(ctx)
+	if err != nil {
+		s.log.Warn("role check waits: head unreadable", "event", "freeze_wait", "check", "role check", "error", err.Error())
+		return
+	}
+	s.checkRoles(ctx, head.Hash)
 }
 
 func or(d, def time.Duration) time.Duration {
@@ -399,7 +445,7 @@ func (s *Service) busy(hub common.Address) bool {
 
 // Run works the queues, the F1 checks and the renewals until ctx ends.
 func (s *Service) Run(ctx context.Context) {
-	go s.loop(ctx, "caps", nil)
+	go s.loop(ctx, "caps", s.roles)
 	s.loop(ctx, "pause", s.checks)
 }
 
@@ -407,9 +453,7 @@ func (s *Service) loop(ctx context.Context, action string, every func(context.Co
 	t := time.NewTicker(s.cfg.Tick)
 	defer t.Stop()
 	for {
-		if every != nil {
-			every(ctx)
-		}
+		every(ctx)
 		s.drain(ctx, action)
 		select {
 		case <-ctx.Done():
@@ -424,6 +468,7 @@ func (s *Service) loop(ctx context.Context, action string, every func(context.Co
 func (s *Service) Step(ctx context.Context) {
 	s.checks(ctx)
 	s.drain(ctx, "pause")
+	s.roles(ctx)
 	s.drain(ctx, "caps")
 }
 

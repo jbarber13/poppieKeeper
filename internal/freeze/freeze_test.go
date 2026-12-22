@@ -88,8 +88,16 @@ func (c *fakeChain) advance(d time.Duration) { c.mu.Lock(); c.now = c.now.Add(d)
 
 func (c *fakeChain) set(f func()) { c.mu.Lock(); f(); c.mu.Unlock() }
 
+func roleKey(on common.Address, role common.Hash, k common.Address) [3]common.Hash {
+	return [3]common.Hash{common.BytesToHash(on.Bytes()), role, common.BytesToHash(k.Bytes())}
+}
+
 func (c *fakeChain) grant(on common.Address, role common.Hash, k common.Address) {
-	c.roles[[3]common.Hash{common.BytesToHash(on.Bytes()), role, common.BytesToHash(k.Bytes())}] = true
+	c.roles[roleKey(on, role, k)] = true
+}
+
+func (c *fakeChain) revoke(on common.Address, role common.Hash, k common.Address) {
+	delete(c.roles, roleKey(on, role, k))
 }
 
 func (c *fakeChain) Head(context.Context) (issuer.Block, error) {
@@ -264,6 +272,8 @@ type rig struct {
 func build(t *testing.T, governor bool, setup func(*rig, *Config)) (*rig, error) {
 	c := newChain()
 	r := &rig{c: c, guardian: &fakeSender{addr: common.HexToAddress("0x9a"), c: c}, capsK: &fakeSender{addr: common.HexToAddress("0xca"), c: c}, logs: &syncBuf{}}
+	c.grant(p1, crypto.Keccak256Hash([]byte("GUARDIAN_ROLE")), r.guardian.addr)
+	c.grant(gov, capsRole, r.capsK.addr)
 	cfg := Config{P1: p1, Oracle: orcl, Hubs: []common.Address{hubA, hubB}, HookOps: map[common.Address]uint32{hubA: ops, hubB: ops, hubC: ops},
 		HubsOf: map[common.Address][]common.Address{asset: {hubB}}, Renew: time.Nanosecond}
 	var caps Sender
@@ -881,6 +891,47 @@ func TestReceiptLag(t *testing.T) {
 	require.Len(t, r.pagesOf("M-87"), 2, "bounded: a block that never appears fails")
 }
 
+// A freeze key without the role its action needs pages M-87 at start and
+// when the role is lost later, once while it lasts, and its recovery; the
+// service starts and keeps running either way. An unreadable role is no page.
+func TestMissingRole(t *testing.T) {
+	ctx := context.Background()
+	for _, c := range []struct {
+		name string
+		on   common.Address
+		role common.Hash
+		key  common.Address
+	}{
+		{"P1 GUARDIAN_ROLE", p1, crypto.Keccak256Hash([]byte("GUARDIAN_ROLE")), common.HexToAddress("0x9a")},
+		{"governor CAPS_EMERGENCY_ROLE", gov, capsRole, common.HexToAddress("0xca")},
+	} {
+		r, err := build(t, true, func(r *rig, _ *Config) { r.c.revoke(c.on, c.role, c.key) })
+		require.NoError(t, err, c.name)
+		m87 := r.pagesOf("M-87")
+		require.Len(t, m87, 1, c.name)
+		require.Equal(t, monitor.Page, m87[0].Sev)
+		require.Contains(t, m87[0].Args, c.key.Hex()+" does not hold "+c.name)
+
+		r.c.advance(time.Minute)
+		r.s.Step(ctx)
+		require.Len(t, r.pagesOf("M-87"), 1, "paged once: %s", c.name)
+		r.c.set(func() { r.c.grant(c.on, c.role, c.key) })
+		r.c.advance(time.Minute)
+		r.s.Step(ctx)
+		require.Len(t, r.pagesOf("M-87"), 2, c.name)
+		require.Contains(t, r.pagesOf("M-87")[1].Event, "recovered")
+
+		r.c.set(func() { r.c.revoke(c.on, c.role, c.key); r.c.failSel = selector("hasRole(bytes32,address)") })
+		r.c.advance(time.Minute)
+		r.s.Step(ctx)
+		require.Len(t, r.pagesOf("M-87"), 2, "unreadable: %s", c.name)
+		r.c.set(func() { r.c.failSel = nil })
+		r.c.advance(time.Minute)
+		r.s.Step(ctx)
+		require.Len(t, r.pagesOf("M-87"), 3, "lost while running: %s", c.name)
+	}
+}
+
 // New refuses freeze keys that are equal, a keeper (profile, manifest,
 // standby, live keeper()), an oracle admin (manifest, live admin()), or
 // that hold a loosening role on P1 or the governor; the guardian key also
@@ -896,11 +947,7 @@ func TestCheckKeys(t *testing.T) {
 		err      string
 	}{
 		{"valid", true, nil, ""},
-		{"valid: cap key with CAPS_EMERGENCY_ROLE and P1 GUARDIAN_ROLE", true, func(r *rig, _ *Config) {
-			r.c.grant(gov, capsRole, k)
-			r.c.grant(p1, role("GUARDIAN_ROLE"), k)
-			r.c.grant(p1, role("GUARDIAN_ROLE"), g)
-		}, ""},
+		{"valid: cap key with P1 GUARDIAN_ROLE as well", true, func(r *rig, _ *Config) { r.c.grant(p1, role("GUARDIAN_ROLE"), k) }, ""},
 		{"equal keys", true, func(r *rig, _ *Config) { r.capsK.addr = g }, "must differ"},
 		{"forbidden (profile keeper)", true, func(_ *rig, c *Config) { c.Forbidden = map[string]common.Address{"keeper": k} }, "is the keeper"},
 		{"live oracle keeper()", true, func(r *rig, _ *Config) { r.c.keeper = g }, "oracle keeper()"},
