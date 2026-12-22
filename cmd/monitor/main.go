@@ -1,5 +1,6 @@
 // Command monitor is the reference security watcher (Monitor.md; POP-125,
-// POP-126). It holds no key: it reads, classifies and pages.
+// POP-126) and, with freeze keys, the D21 freeze service (POP-127). It never
+// holds the keeper key.
 package main
 
 import (
@@ -16,9 +17,12 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/ethereum/go-ethereum/common"
+
 	"github.com/oku-trade/poppie/internal/alert"
 	"github.com/oku-trade/poppie/internal/chain"
 	"github.com/oku-trade/poppie/internal/config"
+	"github.com/oku-trade/poppie/internal/freeze"
 	"github.com/oku-trade/poppie/internal/monitor"
 	"github.com/oku-trade/poppie/internal/profile"
 	"github.com/oku-trade/poppie/internal/state"
@@ -35,6 +39,8 @@ const usage = `usage:
 Environment: POPPIE_PROFILE, POPPIE_RPC_URLS (or POPPIE_RPC_URL), POPPIE_LOG_RPC_URL, POPPIE_STATE_DIR (/data; monitor.json),
 POPPIE_DISCORD_WEBHOOK, POPPIE_LISTEN (:8080), POPPIE_LOG_LEVEL (INFO), MONITOR_HEARTBEAT_URL (dead-man ping; off when unset).
 A keeper key (KEEPER_PRIVATE_KEY, POPPIE_KMS_KEY_NAME) refuses start-up: the monitor holds none.
+Freeze service (D21): POPPIE_FREEZE_GUARDIAN_KEY (P1 GUARDIAN_ROLE) and, with a governor in the monitor
+configuration, POPPIE_FREEZE_CAPS_KEY (CAPS_EMERGENCY_ROLE); hex. Without them the monitor only watches.
 `
 
 func main() {
@@ -63,8 +69,11 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		return errUsage
 	}
 	heartbeat := strings.TrimSpace(os.Getenv("MONITOR_HEARTBEAT_URL"))
-	if err := os.Unsetenv("MONITOR_HEARTBEAT_URL"); err != nil {
-		return err
+	guardianKey, capsKey := strings.TrimSpace(os.Getenv("POPPIE_FREEZE_GUARDIAN_KEY")), strings.TrimSpace(os.Getenv("POPPIE_FREEZE_CAPS_KEY"))
+	for _, k := range []string{"MONITOR_HEARTBEAT_URL", "POPPIE_FREEZE_GUARDIAN_KEY", "POPPIE_FREEZE_CAPS_KEY"} {
+		if err := os.Unsetenv(k); err != nil {
+			return err
+		}
 	}
 	cfg, err := config.Load(os.Getenv, os.Unsetenv)
 	if err != nil {
@@ -109,13 +118,76 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		go d.Run(ctx)
 		send = d.Send
 	}
-	w, err := monitor.New(ctx, monitor.Deps{Exp: exp, Client: client, Store: store, Router: monitor.NewRouter(log, p.Name, send, time.Now),
-		Log: log, Listen: cfg.Listen, Heartbeat: heartbeat, Now: time.Now})
+	router := monitor.NewRouter(log, p.Name, send, time.Now)
+	deps := monitor.Deps{Exp: exp, Client: client, Store: store, Router: router, Log: log, Listen: cfg.Listen, Heartbeat: heartbeat, Now: time.Now}
+	var frz *freeze.Service
+	if guardianKey != "" || capsKey != "" {
+		if frz, err = newFreeze(ctx, guardianKey, capsKey, p, exp, client, router, log); err != nil {
+			log.Error("freeze service refuses to start", "event", "freeze_refused", "error", err.Error())
+			return err
+		}
+		deps.Freezer = frz
+	}
+	w, err := monitor.New(ctx, deps)
 	if err != nil {
 		log.Error("monitor refuses to start", "event", "state_unavailable", "error", err.Error())
 		return err
 	}
+	if frz != nil {
+		frz.Resume(w.State().Freeze)
+		go frz.Run(ctx)
+	}
 	return w.Run(ctx)
+}
+
+// newFreeze builds the D21 freeze service (POP-127) from the freeze keys.
+// The keys are local here; production signs with KMS (Monitor.md 5.5).
+func newFreeze(ctx context.Context, guardianKey, capsKey string, p *profile.Profile, exp *monitor.Expect, client *chain.Client,
+	router *monitor.Router, log *slog.Logger) (*freeze.Service, error) {
+	if guardianKey == "" {
+		return nil, errors.New("POPPIE_FREEZE_CAPS_KEY without POPPIE_FREEZE_GUARDIAN_KEY")
+	}
+	g, err := chain.NewLocal(guardianKey)
+	if err != nil {
+		return nil, fmt.Errorf("POPPIE_FREEZE_GUARDIAN_KEY: %w", err)
+	}
+	signers := []*chain.Local{g}
+	if capsKey != "" {
+		c, err := chain.NewLocal(capsKey)
+		if err != nil {
+			return nil, fmt.Errorf("POPPIE_FREEZE_CAPS_KEY: %w", err)
+		}
+		signers = append(signers, c)
+	}
+	var keys []common.Address
+	for _, s := range signers {
+		keys = append(keys, s.Address())
+	}
+	if err := freeze.CheckKeys(keys, p.ExpectedKeeper, exp.M); err != nil {
+		return nil, err
+	}
+	// Three broadcasts of 10 s: no receipt within 30 s pages M-87.
+	sp := *p
+	sp.Sender.ConfirmTimeout = profile.Duration{Duration: 10 * time.Second}
+	var senders []freeze.Sender
+	for _, s := range signers {
+		x, err := chain.NewSender(ctx, client, s, &sp)
+		if err != nil {
+			return nil, err
+		}
+		senders = append(senders, x)
+	}
+	var caps freeze.Sender
+	if len(senders) == 2 {
+		caps = senders[1]
+	}
+	for _, k := range keys {
+		if !exp.FreezeKey(k) {
+			exp.C.FreezeKeys = append(exp.C.FreezeKeys, k)
+		}
+	}
+	exp.C.GuardianKeys = append(exp.C.GuardianKeys, keys[0])
+	return freeze.New(ctx, freeze.ConfigOf(exp.M, exp.C.Governor), client, senders[0], caps, router.Events, log, time.Now)
 }
 
 func stateCmd(ctx context.Context, args []string, cfg *config.Config, p *profile.Profile, exp *monitor.Expect, store *monitor.Store, out io.Writer) error {
