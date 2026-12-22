@@ -118,7 +118,7 @@ func secondSources(cfg *config.Config, p *profile.Profile) []quotes.Source {
 	if p.StockGate.Off || cfg.AlpacaKey == "" || cfg.AlpacaSecret == "" {
 		return nil
 	}
-	return []quotes.Source{quotes.NewAlpaca(cfg.AlpacaKey, cfg.AlpacaSecret)}
+	return []quotes.Source{quotes.NewAlpaca(cfg.AlpacaKey, cfg.AlpacaSecret, p.StockGate.Feed)}
 }
 
 func facts(cfg *config.Config, p *profile.Profile) keeper.Facts {

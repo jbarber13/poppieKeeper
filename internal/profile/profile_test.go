@@ -42,14 +42,14 @@ func TestEmbeddedArbitrumC(t *testing.T) {
 	}
 	_, ok = p.Asset("rUSO")
 	require.False(t, ok, "retired")
-	require.Equal(t, StockGate{Sessions: map[string]StockSession{"regular": {Tolerance: 0.01, MaxQuoteAge: Duration{5 * time.Minute}}}},
+	require.Equal(t, StockGate{Feed: "iex", Sessions: map[string]StockSession{"regular": {Tolerance: 0.01, MaxQuoteAge: Duration{5 * time.Minute}}}},
 		p.StockGate, "gate on, regular only: the IEX feed trades 08:00-17:00 ET and covers no whole other session (K-19)")
 	require.Equal(t, StateStore{Store: StoreGCS, Bucket: "poppie-keeper-state", Prefix: "arbitrum-c"}, p.State)
 }
 
 // gated is a stock gate with regular and extended sessions.
 func gated() StockGate {
-	return StockGate{Sessions: map[string]StockSession{
+	return StockGate{Feed: "sip", Sessions: map[string]StockSession{
 		"regular":  {Tolerance: 0.02, MaxQuoteAge: Duration{5 * time.Minute}},
 		"extended": {Tolerance: 0.03, MaxQuoteAge: Duration{15 * time.Minute}},
 	}}
@@ -69,6 +69,8 @@ func TestStockGateOff(t *testing.T) {
 	require.ErrorContains(t, err, `want "off"`)
 	_, err = with(`{"sessions": {"regular": {"tolerance": 0.02, "max_quote_age": "5m"}}, "mode": "off"}`)
 	require.ErrorContains(t, err, "unknown field")
+	_, err = with(`{"feed": "", "sessions": {"regular": {"tolerance": 0.02, "max_quote_age": "5m"}}}`)
+	require.ErrorContains(t, err, `stock_gate.feed ""`)
 	off, err := with(`"off"`)
 	require.NoError(t, err)
 	require.True(t, off.StockGate.Off)
@@ -144,6 +146,7 @@ func TestValidationRules(t *testing.T) {
 			p.DataStreams.UnverifiedReports = true
 		}, "unverified_reports is not allowed in the production tier"},
 		{"stock regular", func(p *Profile) { p.StockGate = gated(); delete(p.StockGate.Sessions, "regular") }, "stock_gate.sessions.regular is required"},
+		{"stock feed", func(p *Profile) { p.StockGate.Feed = "sip&symbols=X" }, "stock_gate.feed"},
 		{"stock tolerance", func(p *Profile) {
 			p.StockGate = gated()
 			s := p.StockGate.Sessions["extended"]

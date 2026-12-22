@@ -34,29 +34,30 @@ type Source interface {
 	Quotes(ctx context.Context, tickers []string) (map[string]Quote, error)
 }
 
-// Alpaca reads multi-symbol snapshots from the free IEX feed, with the
-// credentials in headers only.
+// Alpaca reads multi-symbol snapshots from one feed (the profile's
+// stock_gate.feed; the free one is IEX, "iex"), with the credentials in
+// headers only.
 //
 // The gate compares the Data Streams mid with the quote and judges freshness
 // by the quote's own time. Alpaca's latestTrade is used in every session: it
 // is an execution at the market, and its time is when it printed, so a name
-// that has not traded on IEX within the session's max_quote_age is "no data"
-// rather than an old price under a fresh time. latestQuote is not used: it is
-// IEX's own book, not the NBBO, and outside the regular session it is often
+// that has not traded on the feed within the session's max_quote_age is "no
+// data" rather than an old price under a fresh time. latestQuote is not used:
+// on IEX it is that venue's own book, not the NBBO, and outside the regular session it is often
 // one-sided or wide, so its midpoint is not comparable with the consolidated
 // mid of the Data Streams report. IEX trades only 08:00-17:00 ET, so before
 // 08:00 and after 17:00 every name is stale.
 type Alpaca struct {
-	base, key, secret string
-	http              *httpx.Client
+	base, key, secret, feed string
+	http                    *httpx.Client
 }
 
-// NewAlpaca returns the production client.
-func NewAlpaca(key, secret string) *Alpaca { return NewAlpacaAt(AlpacaURL, key, secret) }
+// NewAlpaca returns the production client for feed.
+func NewAlpaca(key, secret, feed string) *Alpaca { return NewAlpacaAt(AlpacaURL, key, secret, feed) }
 
 // NewAlpacaAt is NewAlpaca against another base URL (tests only).
-func NewAlpacaAt(base, key, secret string) *Alpaca {
-	return &Alpaca{base: strings.TrimRight(base, "/"), key: key, secret: secret, http: httpx.New("alpaca", 10*time.Second, 3)}
+func NewAlpacaAt(base, key, secret, feed string) *Alpaca {
+	return &Alpaca{base: strings.TrimRight(base, "/"), key: key, secret: secret, feed: feed, http: httpx.New("alpaca", 10*time.Second, 3)}
 }
 
 func (a *Alpaca) Name() string { return "alpaca" }
@@ -77,7 +78,7 @@ func (a *Alpaca) Quotes(ctx context.Context, tickers []string) (map[string]Quote
 	out := map[string]Quote{}
 	for start := 0; start < len(tickers); start += alpacaBatch {
 		syms := strings.ToUpper(strings.Join(tickers[start:min(start+alpacaBatch, len(tickers))], ","))
-		q := url.Values{"feed": {"iex"}, "symbols": {syms}}
+		q := url.Values{"feed": {a.feed}, "symbols": {syms}}
 		var resp map[string]*alpacaSnapshot
 		code, err := a.http.GetJSON(ctx, a.base+"/v2/stocks/snapshots?"+q.Encode(), h, &resp)
 		if err != nil {

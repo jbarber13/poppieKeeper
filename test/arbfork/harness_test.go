@@ -291,7 +291,7 @@ func (h *harness) tryKeeper(listen string) (*keeper.Keeper, error) {
 	require.NoError(h.t, err)
 	var sources []quotes.Source
 	if !h.p.StockGate.Off && !h.noSource {
-		sources = []quotes.Source{quotes.NewAlpacaAt(h.alpaca.URL, "k", "s")}
+		sources = []quotes.Source{quotes.NewAlpacaAt(h.alpaca.URL, "k", "s", h.p.StockGate.Feed)}
 	}
 	return keeper.New(h.ctx, keeper.Deps{
 		Profile: h.p, Client: h.client, Signer: h.signer, Store: h.store,

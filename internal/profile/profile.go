@@ -140,7 +140,10 @@ type Fractions struct {
 // session is priced on Data Streams alone and D11 is not enforced. Only the
 // test tier may set it.
 type StockGate struct {
-	Off      bool                    `json:"-"`
+	Off bool `json:"-"`
+	// Feed is the Alpaca market data feed ("iex" when absent; "sip" needs a
+	// paid plan).
+	Feed     string                  `json:"feed"`
 	Sessions map[string]StockSession `json:"sessions"`
 }
 
@@ -167,7 +170,7 @@ func (g *StockGate) UnmarshalJSON(b []byte) error {
 	type plain StockGate
 	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.DisallowUnknownFields()
-	var v plain
+	v := plain{Feed: "iex"}
 	if err := dec.Decode(&v); err != nil {
 		return fmt.Errorf("stock_gate: %w", err)
 	}
@@ -331,10 +334,11 @@ func Parse(raw []byte) (*Profile, error) {
 }
 
 var (
-	feedRe    = regexp.MustCompile(`^0x[0-9a-f]{64}$`)
-	nameRe    = regexp.MustCompile(`^[A-Za-z0-9.\-]+$`)
-	profileRe = regexp.MustCompile(`^[a-z0-9-]+$`)
-	bucketRe  = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{1,61}[a-z0-9]$`)
+	feedRe     = regexp.MustCompile(`^0x[0-9a-f]{64}$`)
+	dataFeedRe = regexp.MustCompile(`^[a-z0-9_]+$`)
+	nameRe     = regexp.MustCompile(`^[A-Za-z0-9.\-]+$`)
+	profileRe  = regexp.MustCompile(`^[a-z0-9-]+$`)
+	bucketRe   = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{1,61}[a-z0-9]$`)
 )
 
 // Validate checks addresses, assets, feed IDs and thresholds.
@@ -423,6 +427,9 @@ func (p *Profile) Validate() error {
 		bad("stock_gate %q is not allowed in the production tier (D11)", StockGateOff)
 	case p.StockGate.Off:
 	default:
+		if !dataFeedRe.MatchString(p.StockGate.Feed) {
+			bad("stock_gate.feed %q: want a feed name (lowercase letters, digits, '_')", p.StockGate.Feed)
+		}
 		if _, ok := p.StockGate.Sessions["regular"]; !ok {
 			bad("stock_gate.sessions.regular is required")
 		}

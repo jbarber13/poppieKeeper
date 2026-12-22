@@ -14,9 +14,10 @@ import (
 
 func TestAlpacaSnapshots(t *testing.T) {
 	var calls []string
+	feed := "iex"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		require.Equal(t, "/v2/stocks/snapshots", r.URL.Path)
-		require.Equal(t, "iex", r.URL.Query().Get("feed"))
+		require.Equal(t, feed, r.URL.Query().Get("feed"))
 		require.Equal(t, "KEYID", r.Header.Get("APCA-API-KEY-ID"))
 		require.Equal(t, "SECRET", r.Header.Get("APCA-API-SECRET-KEY"))
 		require.NotContains(t, r.URL.RawQuery, "KEYID")
@@ -45,7 +46,7 @@ func TestAlpacaSnapshots(t *testing.T) {
 	for i := range 145 {
 		tickers = append(tickers, fmt.Sprintf("T%d", i))
 	}
-	got, err := NewAlpacaAt(srv.URL, "KEYID", "SECRET").Quotes(context.Background(), tickers)
+	got, err := NewAlpacaAt(srv.URL, "KEYID", "SECRET", feed).Quotes(context.Background(), tickers)
 	require.NoError(t, err)
 	require.Len(t, calls, 2, "150 symbols in batches of 100")
 	require.Len(t, strings.Split(calls[0], ","), 100)
@@ -55,6 +56,11 @@ func TestAlpacaSnapshots(t *testing.T) {
 	for _, s := range []string{"NOTRADE", "NULL", "ZERO", "GONE"} {
 		require.NotContains(t, got, s)
 	}
+
+	feed = "sip"
+	got, err = NewAlpacaAt(srv.URL, "KEYID", "SECRET", feed).Quotes(context.Background(), []string{"AAPL"})
+	require.NoError(t, err)
+	require.Len(t, got, 1)
 }
 
 // A failed request fails the whole source, and credentials never reach the error.
@@ -63,9 +69,9 @@ func TestAlpacaFailures(t *testing.T) {
 		http.Error(w, `{"message":"forbidden KEYID"}`, http.StatusForbidden)
 	}))
 	url := srv.URL
-	_, err := NewAlpacaAt(url, "KEYID", "SECRET").Quotes(context.Background(), []string{"A"})
+	_, err := NewAlpacaAt(url, "KEYID", "SECRET", "iex").Quotes(context.Background(), []string{"A"})
 	require.EqualError(t, err, "alpaca: HTTP 403")
 	srv.Close()
-	_, err = NewAlpacaAt(url, "KEYID", "SECRET").Quotes(context.Background(), []string{"A"})
+	_, err = NewAlpacaAt(url, "KEYID", "SECRET", "iex").Quotes(context.Background(), []string{"A"})
 	require.EqualError(t, err, "alpaca: connection refused")
 }

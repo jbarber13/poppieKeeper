@@ -32,7 +32,7 @@ func TestAlpacaLive(t *testing.T) {
 			tickers = append(tickers, t)
 		}
 	}
-	got, err := quotes.NewAlpaca(key, secret).Quotes(context.Background(), tickers)
+	got, err := quotes.NewAlpaca(key, secret, p.StockGate.Feed).Quotes(context.Background(), tickers)
 	require.NoError(t, err)
 	now := time.Now()
 	var missing []string
