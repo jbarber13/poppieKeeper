@@ -116,8 +116,19 @@ func TestMonitorInstanceC(t *testing.T) {
 	w.Start(wctx)
 	require.NoError(t, w.Sync(ctx))
 
-	// The state diff of C as forked: report, and no F2 difference.
-	w.Diff(ctx)
+	// The state diff of C as forked: report, and no F2 difference. The fork's
+	// first multicalls fetch remote state and can time out (M-86): warm it up.
+	for i := 0; i < 6; i++ {
+		logs.reset()
+		w.Diff(ctx)
+		warm := true
+		for _, f := range logs.findings() {
+			warm = warm && f["id"] != "M-86"
+		}
+		if warm {
+			break
+		}
+	}
 	// Escrows cannot be borrowed (no IRM), so only their supply cap must be finite.
 	for _, f := range logs.findings() {
 		t.Logf("diff before staging: %v %v %v %v %v", f["id"], f["severity"], f["trigger"], f["subject"], f["args"])
@@ -185,8 +196,8 @@ func TestMonitorInstanceC(t *testing.T) {
 	require.ElementsMatch(t, []string{"M-9", "M-4", "M-6", "M-10", "M-40", "M-33"}, fromEvents)
 	require.NotEmpty(t, sent)
 
-	// The diff after staging sees the changed state.
-	logs.reset()
+	// The diff after staging sees the changed state (an event-triggered diff may
+	// already have reported it: an open difference is not reported twice).
 	w.Diff(ctx)
 	diff := map[string]map[string]any{}
 	for _, f := range logs.findings() {
