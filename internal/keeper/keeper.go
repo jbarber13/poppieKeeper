@@ -83,7 +83,7 @@ type Keeper struct {
 	stopped    bool            // the follower stopped (a reorg it could not rewind)
 	held       string          // why the last poll held issuer state (log endpoint mismatch)
 	followErrs int
-	pauses     []pauseReq
+	waiting    string // the queued pause logged as waiting for the sequencer (its subject)
 	lastSave   time.Time
 	fatal      error
 
@@ -287,7 +287,7 @@ func (k *Keeper) handleBatch(ctx context.Context, b chain.Batch) {
 			k.trigger(ctx, e)
 		}
 	}
-	if len(k.pauses) > 0 {
+	if len(k.st.D21.Pending) > 0 {
 		k.processPauses(ctx)
 		changed = true
 	}

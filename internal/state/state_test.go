@@ -35,6 +35,7 @@ func TestRoundTrip(t *testing.T) {
 	st.Halt = Halt{Tripped: true, Reason: "x", At: t0, FailureStreak: 3}
 	st.D21.Frozen["rAAPL"] = Frozen{Asset: common.HexToAddress("0xaa"), At: t0, Tx: common.Hash{1}}
 	st.D21.Pauses = []time.Time{t0}
+	st.D21.Pending = []PendingPause{{Asset: common.HexToAddress("0xab"), Trigger: common.Hash{4}, Index: 2, Block: 499, Attempts: 1}}
 	st.Reality.Actions[common.Hash{2}] = &RealityAction{ID: common.Hash{2}, Token: common.HexToAddress("0xbb"), FromBps: 10000, ToBps: 30000, EffectiveAt: t0}
 	st.Reality.Trips = []RealityTrip{{Kind: "beacon_upgraded", Block: 9}}
 	st.Reality.Consumed[common.Hash{2}] = t0

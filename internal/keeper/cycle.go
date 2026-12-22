@@ -209,7 +209,7 @@ func (k *Keeper) preempt(ctx context.Context) {
 		case b := <-k.batches:
 			k.handleBatch(ctx, b)
 		default:
-			if len(k.pauses) > 0 {
+			if len(k.st.D21.Pending) > 0 {
 				k.processPauses(ctx)
 				k.save()
 			}

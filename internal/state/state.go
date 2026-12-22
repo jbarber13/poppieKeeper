@@ -100,6 +100,18 @@ type D21 struct {
 	// Since: AdminPriceForced events at or before this block predate the
 	// keeper (set once, at the first start) and are not acted on.
 	Since uint64 `json:"since,omitempty"`
+	// Pending: pauses not sent yet, in trigger order (the follower cursor
+	// is already past their triggers).
+	Pending []PendingPause `json:"pending,omitempty"`
+}
+
+// PendingPause is one queued pause.
+type PendingPause struct {
+	Asset    common.Address `json:"asset"`
+	Trigger  common.Hash    `json:"trigger"` // AdminPriceForced tx
+	Index    uint           `json:"index"`   // its log index
+	Block    uint64         `json:"block"`
+	Attempts int            `json:"attempts,omitempty"` // failed sends
 }
 
 // Frozen is one asset the keeper paused.

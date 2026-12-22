@@ -187,6 +187,43 @@ func TestD21PausesBeforeOnlyChunk(t *testing.T) {
 	require.Zero(t, h.k.State().Halt.FailureStreak)
 }
 
+// TestD21QueueSurvivesRestart: a pause still queued when the keeper stops
+// (sequencer down; the cursor is already past the trigger) is sent by the
+// next process, and a rescan of its trigger does not queue it twice.
+func TestD21QueueSurvivesRestart(t *testing.T) {
+	h := newHarness(t, pickReality("rAAPL"))
+	a := pickReality("rAAPL")[0]
+	h.setSequencer(1, h.now().Add(-time.Minute))
+	h.sync()
+	before := h.k.State().Follower
+	from := h.head() + 1
+	forced := h.adminSetPrice(a.Address, scale(e18, 123, 1))
+	h.sync()
+	require.Empty(t, h.oracleEvents(from, "AssetPaused"), "queued: the sequencer is down")
+	h.stop()
+	st, err := h.store.Load()
+	require.NoError(t, err)
+	require.GreaterOrEqual(t, st.Follower.Number, forced.BlockNumber.Uint64(), "the trigger is not scanned again")
+
+	st.Rewind(before) // the sequencer is still down and the trigger is scanned again
+	require.NoError(t, h.store.Save(st, h.now()))
+	h.startKeeper()
+	h.sync()
+	require.Len(t, h.k.State().D21.Pending, 1)
+	h.stop()
+
+	h.setSequencer(0, h.now().Add(-time.Minute))
+	h.startKeeper()
+	h.sync()
+	paused := h.oracleEvents(from, "AssetPaused")
+	require.Len(t, paused, 1)
+	require.Equal(t, a.Address, paused[0].Asset)
+	st, err = h.store.Load()
+	require.NoError(t, err)
+	require.Equal(t, forced.TxHash, st.D21.Frozen["rAAPL"].Trigger)
+	require.Empty(t, st.D21.Pending)
+}
+
 // TestOperatorHoldMidCycle: an operator hold appended while a cycle runs is
 // applied by the service (the only state writer) after the cycle, with no
 // conflict; a rogue second writer of state.json is a conflict that stops
