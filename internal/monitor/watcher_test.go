@@ -173,6 +173,7 @@ type node struct {
 	branch string
 	logs   []nodeLog
 	from   common.Address // every transaction's sender
+	down   bool           // every request but eth_chainId fails
 }
 
 type nodeLog struct {
@@ -200,10 +201,16 @@ func (n *node) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewDecoder(r.Body).Decode(&req)
 	n.mu.Lock()
 	defer n.mu.Unlock()
+	if n.down && req.Method != "eth_chainId" {
+		http.Error(w, "down", http.StatusBadGateway)
+		return
+	}
 	var res any
 	switch req.Method {
 	case "eth_chainId":
 		res = hexutil.Uint64(n.id)
+	case "eth_blockNumber":
+		res = hexutil.Uint64(n.head)
 	case "eth_getBlockByNumber":
 		var tag string
 		_ = json.Unmarshal(req.Params[0], &tag)
@@ -284,6 +291,60 @@ func TestWatcherPinAndReorg(t *testing.T) {
 	require.Equal(t, 1, strings.Count(lw.String(), `"tx_hash":"`+common.HexToHash("0x0a").Hex()))
 	require.Equal(t, uint64(104), w.State().Cursor.Number)
 	require.Equal(t, n.hash(104), w.State().Cursor.Hash)
+}
+
+// An endpoint that fails 3 reads in a row alerts M-86 from the watcher,
+// once per reminder while it stays down, and its recovery is noted.
+func TestWatcherDeadEndpoint(t *testing.T) {
+	exp, _ := rowExpect(t)
+	ctx := context.Background()
+	var urls []string
+	var nodes []*node
+	for range 3 {
+		n := &node{id: exp.Profile.ChainID, head: 100, fork: 1 << 62}
+		srv := httptest.NewServer(n)
+		defer srv.Close()
+		nodes, urls = append(nodes, n), append(urls, srv.URL)
+	}
+	client, err := chain.Dial(ctx, chain.Endpoints{Reads: urls}, exp.Profile)
+	require.NoError(t, err)
+	defer client.Close()
+	store := OpenStore(t.TempDir(), "arbitrum-c")
+	_, err = store.Init(state.Cursor{Number: 100, Hash: nodes[0].hash(100)}, "op", "test", time.Now())
+	require.NoError(t, err)
+	var out sink
+	now := time.Unix(1_800_000_000, 0)
+	log := slog.New(slog.DiscardHandler)
+	w, err := New(ctx, Deps{Exp: exp, Client: client, Store: store, Router: NewRouter(log, "c", out.send, func() time.Time { return now }),
+		Log: log, Now: func() time.Time { return now }})
+	require.NoError(t, err)
+	about := func(s string) (n int) {
+		for _, m := range out.msgs {
+			if strings.Contains(m, "**M-86**") && strings.Contains(m, s) {
+				n++
+			}
+		}
+		return n
+	}
+	nodes[1].set(func() { nodes[1].down = true })
+	for range 2 {
+		w.Heartbeat(ctx)
+	}
+	require.Zero(t, about("rpc1"), "two failed reads")
+	for range 3 {
+		w.Heartbeat(ctx)
+	}
+	require.Equal(t, 1, about("endpoint down"))
+	require.Equal(t, 1, about("rpc1"))
+	now = now.Add(Reminder)
+	w.Heartbeat(ctx)
+	require.Equal(t, 2, about("endpoint down"), "reminder")
+	nodes[1].set(func() { nodes[1].down = false })
+	w.Heartbeat(ctx)
+	require.Equal(t, 1, about("endpoint recovered"))
+	w.Heartbeat(ctx)
+	require.Equal(t, 1, about("endpoint recovered"))
+	require.Equal(t, 2, about("endpoint down"))
 }
 
 type syncWriter struct {

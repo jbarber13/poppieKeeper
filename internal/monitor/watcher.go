@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -395,6 +396,7 @@ func (w *Watcher) Heartbeat(ctx context.Context) {
 		fs = append(fs, Finding{ID: "M-86", Sev: Alert, Event: "rpc dissent", Subject: "rpc", Args: fmt.Sprint(h.Dissent), Expected: "endpoints agree"})
 	}
 	w.d.Router.Conditions(w.st.Open, "beat", fs)
+	w.deadEndpoints()
 	w.d.Log.Info("heartbeat", "event", "heartbeat", "head", w.head.Number, "cursor", w.st.Cursor.Number, "lag_s", int(lag.Seconds()), "synced", w.synced)
 	if w.d.Heartbeat != "" {
 		if _, err := w.hb.GetJSON(ctx, w.d.Heartbeat, nil, &json.RawMessage{}); err != nil {
@@ -407,6 +409,35 @@ func (w *Watcher) Heartbeat(ctx context.Context) {
 	}
 	w.healthy.Store(&why)
 	w.publish()
+}
+
+// deadEndpoints alerts M-86 for each endpoint that failed its last
+// Config.Dead() reads (once per reminder while it lasts) and notes its
+// recovery.
+func (w *Watcher) deadEndpoints() {
+	const class = "rpc-dead"
+	was := map[string]bool{}
+	for k := range w.st.Open {
+		if strings.HasPrefix(k, class+"|") {
+			was[k[strings.LastIndexByte(k, '|')+1:]] = true
+		}
+	}
+	n := w.d.Exp.C.Dead()
+	var fs []Finding
+	dead := map[string]bool{}
+	for _, name := range w.d.Client.Dead(n) {
+		dead[name] = true
+		fs = append(fs, Finding{ID: "M-86", Sev: Alert, Event: "rpc endpoint down", Subject: name, Label: name,
+			Args: fmt.Sprintf("%s failed or timed out on its last %d reads or more", name, n), Expected: "every endpoint answers"})
+	}
+	w.d.Router.Conditions(w.st.Open, class, fs)
+	var back []Finding
+	for name := range was {
+		if !dead[name] {
+			back = append(back, Finding{ID: "M-86", Sev: Alert, Event: "rpc endpoint recovered", Subject: name, Label: name, Args: name + " answers again"})
+		}
+	}
+	w.d.Router.Events(back)
 }
 
 func (w *Watcher) save() {

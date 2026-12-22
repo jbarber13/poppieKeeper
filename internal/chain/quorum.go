@@ -88,6 +88,18 @@ func (c *Client) TakeHealth() Health {
 	return h
 }
 
+// Dead are the read endpoints whose last n reads or more failed or went
+// unanswered within the read timeout.
+func (c *Client) Dead(n int64) []string {
+	var out []string
+	for _, ep := range c.reads {
+		if ep.fails.Load() >= n {
+			out = append(out, ep.name)
+		}
+	}
+	return out
+}
+
 // notFound is the vote key of an answer that has no such block or receipt:
 // it counts toward a majority but never as dissent (a lagging endpoint).
 const notFound = "not found"
