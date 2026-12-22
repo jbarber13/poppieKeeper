@@ -24,6 +24,9 @@ const (
 	// localTimeout bounds one endpoint's answer to a node-local query: a
 	// send makes three in turn, and a D21 pause must land within seconds.
 	localTimeout = 3 * time.Second
+	// lagWait is how long a nonce below the confirmed one is polled again
+	// before it is taken as a reorg.
+	lagWait = 3 * time.Second
 )
 
 // Call is one transaction to the oracle.
@@ -73,7 +76,7 @@ type Sender struct {
 	signer Signer
 	cfg    profile.Sender
 	oracle common.Address
-	nonce  uint64
+	nonce  uint64 // the chain's next nonce as last confirmed
 	poll   time.Duration
 }
 
@@ -89,11 +92,11 @@ func newSender(ctx context.Context, c *Client, s Signer, p *profile.Profile, wai
 	x := &Sender{c: c, signer: s, cfg: p.Sender, oracle: p.Oracle, poll: poll}
 	deadline := time.Now().Add(wait)
 	for {
-		latest, err := x.nonceAt(ctx, "latest")
+		latest, err := x.nonceAt(ctx, "latest", 0)
 		if err != nil {
 			return nil, err
 		}
-		pending, err := x.nonceAt(ctx, "pending")
+		pending, err := x.nonceAt(ctx, "pending", 0)
 		if err != nil {
 			return nil, err
 		}
@@ -144,13 +147,15 @@ func (x *Sender) Submit(ctx context.Context, call Call) (*Receipt, error) {
 			sent = append(sent, tx)
 		}
 		r, err := x.wait(ctx, sent)
+		if failed := (*FailedError)(nil); r != nil || errors.As(err, &failed) {
+			x.nonce = nonce + 1 // confirmed: mined, with either status
+		}
 		if r != nil || err != nil {
-			x.nonce = nonce + 1
 			return r, err
 		}
 		// No receipt in time. If the nonce moved past ours, one of our
 		// transactions (or another sender's) used it.
-		latest, nerr := x.nonceAt(ctx, "latest")
+		latest, nerr := x.nonceAt(ctx, "latest", 0)
 		if nerr != nil {
 			return nil, nerr
 		}
@@ -165,15 +170,31 @@ func (x *Sender) Submit(ctx context.Context, call Call) (*Receipt, error) {
 	return nil, &UnconfirmedError{Nonce: nonce, Hashes: hashes(sent)}
 }
 
+// errLagging is an endpoint whose nonce is below the one asked for.
+var errLagging = errors.New("behind the confirmed nonce")
+
 // sync moves the nonce to the chain's latest when they differ (a reorg, or
-// a transaction from elsewhere).
+// a transaction from elsewhere). A lower one is taken only once every
+// endpoint has reported it for lagWait: until then it is a lagging endpoint.
 func (x *Sender) sync(ctx context.Context) error {
-	latest, err := x.nonceAt(ctx, "latest")
-	if err != nil {
-		return err
+	deadline := time.Now().Add(lagWait)
+	for {
+		latest, err := x.nonceAt(ctx, "latest", x.nonce)
+		if errors.Is(err, errLagging) {
+			if time.Now().Before(deadline) {
+				if err := sleep(ctx, x.poll); err != nil {
+					return err
+				}
+				continue
+			}
+			latest, err = x.nonceAt(ctx, "latest", 0)
+		}
+		if err != nil {
+			return err
+		}
+		x.nonce = latest
+		return nil
 	}
-	x.nonce = latest
-	return nil
 }
 
 // local runs a node-local query on the first endpoint that answers (a revert
@@ -197,10 +218,16 @@ func (x *Sender) local(ctx context.Context, f func(context.Context, *rpc.Client)
 	return errors.Join(errs...)
 }
 
-func (x *Sender) nonceAt(ctx context.Context, tag string) (uint64, error) {
+// nonceAt is the signer's nonce on the first endpoint that has at least
+// floor (errLagging: one answered, none has).
+func (x *Sender) nonceAt(ctx context.Context, tag string, floor uint64) (uint64, error) {
 	var v hexutil.Uint64
 	err := x.local(ctx, func(ctx context.Context, rc *rpc.Client) error {
-		return rc.CallContext(ctx, &v, "eth_getTransactionCount", x.signer.Address(), tag)
+		err := rc.CallContext(ctx, &v, "eth_getTransactionCount", x.signer.Address(), tag)
+		if err == nil && uint64(v) < floor {
+			err = fmt.Errorf("nonce %d: %w %d", uint64(v), errLagging, floor)
+		}
+		return err
 	})
 	if err != nil {
 		return 0, fmt.Errorf("rpc: nonce (%s): %w", tag, err)

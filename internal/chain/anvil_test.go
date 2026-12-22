@@ -1,10 +1,12 @@
 package chain
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math/big"
 	"net"
 	"net/http"
@@ -13,6 +15,7 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -386,6 +389,74 @@ func TestAnvilHungEndpointDoesNotDelaySend(t *testing.T) {
 			require.Less(t, time.Since(start), tc.limit)
 		})
 	}
+}
+
+// After a confirmed transaction, an endpoint still at the old nonce does not
+// move the sender's nonce back: the next endpoint is asked, or the only one
+// again until it has caught up. A nonce that stays lower (a reorg) is taken.
+func TestAnvilLaggingNonce(t *testing.T) {
+	n := startNode(t)
+	n.adminSetPrice(assetA, e18(100))
+	var snap hexutil.Big
+	n.call(&snap, "evm_snapshot")
+	var stale atomic.Int64 // answers left at one nonce below the chain's
+	lagging := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+			Params json.RawMessage `json:"params"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req.Method == "eth_getTransactionCount" && stale.Add(-1) >= 0 {
+			nonce, _ := n.c.NonceAt(r.Context(), n.keeper.Address(), "latest")
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": hexutil.Uint64(nonce - 1)})
+			return
+		}
+		body, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": req.ID, "method": req.Method, "params": req.Params})
+		resp, err := http.Post(n.url, "application/json", bytes.NewReader(body))
+		if err != nil {
+			return
+		}
+		defer resp.Body.Close()
+		_, _ = io.Copy(w, resp.Body)
+	}))
+	t.Cleanup(lagging.Close)
+
+	for _, tc := range []struct {
+		name  string
+		reads []string
+		stale int64
+	}{
+		{"next endpoint", []string{lagging.URL, n.url}, 1000},
+		{"catches up", []string{lagging.URL}, 5},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, err := Dial(n.ctx, Endpoints{Reads: tc.reads}, n.p)
+			require.NoError(t, err)
+			t.Cleanup(c.Close)
+			stale.Store(0)
+			s, err := newSender(n.ctx, c, n.keeper, n.p, time.Second, 50*time.Millisecond)
+			require.NoError(t, err)
+			_, err = s.Submit(n.ctx, n.push([]common.Address{assetA}, e18(101)))
+			require.NoError(t, err)
+			next := s.Nonce()
+			stale.Store(tc.stale)
+			_, err = s.Submit(n.ctx, n.push([]common.Address{assetA}, e18(102)))
+			require.NoError(t, err)
+			require.Equal(t, next+1, s.Nonce())
+		})
+	}
+
+	t.Run("reorg", func(t *testing.T) {
+		s := n.sender(time.Second, 50*time.Millisecond)
+		require.Positive(t, s.Nonce())
+		var ok bool
+		n.call(&ok, "evm_revert", snap)
+		require.True(t, ok)
+		_, err := s.Submit(n.ctx, n.push([]common.Address{assetA}, e18(101)))
+		require.NoError(t, err)
+		require.EqualValues(t, 1, s.Nonce())
+	})
 }
 
 // A guard revert names the asset; the caller drops it and the rest lands.
